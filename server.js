@@ -416,13 +416,28 @@ function rewriteProxyUrl(raw, app, currentHost) {
     return proxyPrefix(app.id, u.hostname, app) + u.pathname + u.search + u.hash;
   } catch { return raw; }
 }
-function proxyInjectScript(app, jar, currentHost) {
+function proxyInjectScript(app, jar, currentHost, isAdmin) {
   const prefix = proxyPrefix(app.id, currentHost, app);
   const appHost = new URL(app.url).hostname;
   const seed = (jar.origins || []).filter((o) => {
     try { return new URL(o.origin).hostname === (currentHost || appHost); } catch { return false; }
   }).flatMap((o) => o.localStorage || []);
-  return `<script>(function(){
+  var banner="";
+  if (isAdmin) {
+    banner = `<script>window.addEventListener("load",function(){
+var bar=document.createElement("div");
+bar.style.cssText="position:fixed;left:50%;transform:translateX(-50%);bottom:18px;z-index:2147483647;background:#141a30;color:#eef1ff;border:1px solid #7c5cff;border-radius:14px;padding:10px 14px;font-family:system-ui;display:flex;gap:10px;align-items:center;box-shadow:0 12px 40px rgba(0,0,0,.5)";
+bar.innerHTML="<span>Login hoye gele session save koro:</span>";
+var btn=document.createElement("button");btn.textContent="💾 Save Session";
+btn.style.cssText="background:#00c2a8;color:#04231d;border:0;border-radius:9px;padding:9px 14px;font-weight:800;cursor:pointer";
+btn.onclick=function(){btn.textContent="Saving...";
+var ls=[];try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);ls.push({name:k,value:localStorage.getItem(k)})}}catch(e){}
+fetch("/api/admin/apps/${app.id}/save-proxy",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({origin:location.origin,localStorage:ls})})
+.then(function(r){return r.json()}).then(function(d){btn.textContent=d.ok?"✅ Saved! Ekhon Proxy Open cholbe":"⚠️ "+(d.error||"fail")})
+.catch(function(e){btn.textContent="⚠️ "+e.message});};
+bar.appendChild(btn);document.body.appendChild(bar);});</script>`;
+  }
+  return banner + `<script>(function(){
 var PREFIX=${JSON.stringify(prefix)},APPID=${JSON.stringify(app.id)};
 try{var seed=${JSON.stringify(seed)};var flag="sg-seeded-"+APPID;
 if(seed.length&&!sessionStorage.getItem(flag)){seed.forEach(function(i){try{localStorage.setItem(i.name,i.value)}catch(e){}});sessionStorage.setItem(flag,"1");}}catch(e){}
@@ -453,7 +468,7 @@ async function handleProxy(req, res, url) {
     const u = db.users.find((x) => x.id === auth.userId);
     if (!(u?.appIds || []).includes(app.id)) { res.writeHead(403); res.end("no access"); return true; }
   }
-  if (!app.sessionEnc) { res.writeHead(409, { "content-type": "text/html" }); res.end("<h2>Age admin Connect kore session save korbe, tarpor proxy cholbe.</h2>"); return true; }
+  if (!app.sessionEnc && auth.role !== "admin") { res.writeHead(409, { "content-type": "text/html" }); res.end("<h2>Age admin Connect kore session save korbe, tarpor proxy cholbe.</h2>"); return true; }
   let rest = m[2] || "/";
   if (rest === "/") {
     // Land on the app's own start path.
@@ -514,7 +529,7 @@ async function handleProxy(req, res, url) {
     if (ctype.includes("text/html")) {
       text = text.replace(/(href|src|action)=("|')(\/[^"']*)\2/g, (all, attr, q, val) => `${attr}=${q}${rewriteProxyUrl(val, app, targetHost)}${q}`);
       text = text.replace(/(href|src|action)=("|')(https?:\/\/[^"']+)\2/g, (all, attr, q, val) => `${attr}=${q}${rewriteProxyUrl(val, app, targetHost)}${q}`);
-      const script = proxyInjectScript(app, jar, targetHost);
+      const script = proxyInjectScript(app, jar, targetHost, auth.role === 'admin');
       text = text.includes("</head>") ? text.replace("</head>", script + "</head>") : script + text;
     } else if (ctype.includes("text/css")) {
       text = text.replace(/url\((\/[^)]+)\)/g, (all, val) => `url(${rewriteProxyUrl(val.replace(/["']/g, ""), app, targetHost)})`);
@@ -756,6 +771,34 @@ const server = http.createServer(async (req, res) => {
         } finally { await ctx.close().catch(() => {}); }
       }
 
+      const saveProxyMatch = p.match(/^\/api\/admin\/apps\/([^/]+)\/save-proxy$/);
+      if (saveProxyMatch && req.method === "POST") {
+        const app = db.apps.find((a) => a.id === saveProxyMatch[1]);
+        if (!app) return sendJson(res, 404, { error: "App nai" });
+        const jar = proxyJars.get(auth.username + "|" + app.id);
+        if (!jar || !jar.cookies.size) return sendJson(res, 400, { error: "Proxy diye age login koro, tarpor save" });
+        const b = await readBody(req);
+        const cookies = [...jar.cookies.values()].map((c) => {
+          const out = { name: c.name, value: c.value, domain: c.domain, path: c.path || "/", secure: !!c.secure, httpOnly: !!c.httpOnly };
+          if (c.expires && c.expires > 0) out.expires = c.expires;
+          if (c.sameSite) out.sameSite = c.sameSite;
+          return out;
+        });
+        const origins = [];
+        if (b.origin && Array.isArray(b.localStorage) && b.localStorage.length) {
+          try {
+            const o = new URL(b.origin);
+            // The page origin is the portal origin; map it back to the target origin.
+            origins.push({ origin: new URL(app.url).origin, localStorage: b.localStorage });
+          } catch { /* ignore */ }
+        }
+        app.sessionEnc = encryptJSON({ cookies, origins });
+        app.cookieCount = cookies.length;
+        app.connectedAt = new Date().toISOString();
+        saveDb();
+        logEvent("session-save", `${app.name}: master session saved via proxy login (${cookies.length} cookies)`);
+        return sendJson(res, 200, { ok: true, cookieCount: cookies.length });
+      }
       if (p === "/api/admin/users" && req.method === "GET") {
         return sendJson(res, 200, {
           users: db.users.map((u) => ({ id: u.id, username: u.username, active: u.active, expiresAt: u.expiresAt, appIds: u.appIds || [], createdAt: u.createdAt })),
