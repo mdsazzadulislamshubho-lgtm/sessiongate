@@ -1,0 +1,698 @@
+// SessionGate — cookie-session portal (no browser extension).
+//
+// How it works:
+//   1. Admin adds a website ("app") and establishes ONE master session for it,
+//      either by logging in once inside the streamed cloud browser, or by
+//      importing cookies (Cookie-Editor JSON / Playwright storageState / raw
+//      Cookie header).
+//   2. The master session (cookies + localStorage) is stored AES-256-GCM
+//      encrypted on the server. It is NEVER sent to any user's browser.
+//   3. A user logs in to this portal and clicks the app. The server clones
+//      the master session into a fresh, isolated Chromium context for that
+//      user and streams the page as video frames. Everyone is logged in to
+//      the same account, but each person has their own page/mouse/keyboard,
+//      so users never fight over one screen.
+//   4. No extension, no password or cookie ever reaches the user.
+//
+// Only use this for accounts you own or are licensed to share. Sharing a
+// third-party account can violate that service's terms; the browser
+// isolation does not isolate data inside the shared account itself.
+
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const os = require("os");
+const { WebSocketServer } = require("ws");
+const { chromium } = require("playwright");
+
+const PORT = Number(process.env.PORT || 3100);
+const HOST = process.env.HOST || "0.0.0.0";
+const ALLOW_PRIVATE = process.env.ALLOW_PRIVATE_URLS === "true";
+const ENABLE_DEMO = process.env.ENABLE_DEMO !== "false";
+const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 10);
+const IDLE_MS = Number(process.env.IDLE_MS || 15 * 60 * 1000);
+const HARD_MS = Number(process.env.HARD_MS || 2 * 60 * 60 * 1000);
+const ROOT = __dirname;
+const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, "data");
+const DB_FILE = path.join(DATA_DIR, "db.json");
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+// ---------- master key (encrypts stored cookie sessions at rest) ----------
+function loadMasterKey() {
+  if (process.env.MASTER_KEY) {
+    const k = Buffer.from(process.env.MASTER_KEY, "base64");
+    if (k.length !== 32) throw new Error("MASTER_KEY must be base64 of 32 bytes");
+    return k;
+  }
+  const keyFile = path.join(DATA_DIR, "master.key");
+  if (fs.existsSync(keyFile)) return Buffer.from(fs.readFileSync(keyFile, "utf8").trim(), "hex");
+  const k = crypto.randomBytes(32);
+  fs.writeFileSync(keyFile, k.toString("hex"), { mode: 0o600 });
+  return k;
+}
+const MASTER_KEY = loadMasterKey();
+function encryptJSON(obj) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", MASTER_KEY, iv);
+  const data = Buffer.concat([cipher.update(JSON.stringify(obj), "utf8"), cipher.final()]);
+  return [iv, cipher.getAuthTag(), data].map((b) => b.toString("base64")).join(".");
+}
+function decryptJSON(s) {
+  const [iv, tag, data] = s.split(".").map((x) => Buffer.from(x, "base64"));
+  const decipher = crypto.createDecipheriv("aes-256-gcm", MASTER_KEY, iv);
+  decipher.setAuthTag(tag);
+  return JSON.parse(Buffer.concat([decipher.update(data), decipher.final()]).toString("utf8"));
+}
+
+// ---------- tiny JSON database ----------
+let db = { admin: null, users: [], apps: [], logs: [] };
+if (fs.existsSync(DB_FILE)) {
+  try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, "utf8")) }; } catch (e) { console.error("db read failed", e.message); }
+}
+function saveDb() {
+  const tmp = DB_FILE + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
+  fs.renameSync(tmp, DB_FILE);
+}
+function logEvent(type, detail) {
+  db.logs.unshift({ at: new Date().toISOString(), type, detail });
+  db.logs = db.logs.slice(0, 500);
+  saveDb();
+}
+const uid = () => crypto.randomBytes(9).toString("base64url");
+
+// Seed admin from env (optional) and the built-in demo app.
+function hashPassword(pw) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(pw, salt, 64);
+  return salt.toString("hex") + ":" + hash.toString("hex");
+}
+function verifyPassword(pw, stored) {
+  try {
+    const [salt, hash] = stored.split(":");
+    const calc = crypto.scryptSync(pw, Buffer.from(salt, "hex"), 64);
+    return crypto.timingSafeEqual(calc, Buffer.from(hash, "hex"));
+  } catch { return false; }
+}
+if (!db.admin && process.env.ADMIN_USERNAME && process.env.ADMIN_PASSWORD) {
+  db.admin = { username: process.env.ADMIN_USERNAME, hash: hashPassword(process.env.ADMIN_PASSWORD) };
+  saveDb();
+}
+if (ENABLE_DEMO && !db.apps.some((a) => a.demo)) {
+  db.apps.push({
+    id: uid(), name: "Demo Site (test)", url: `http://localhost:${PORT}/demo`,
+    allowedDomains: "", color: "#7c5cff", demo: true,
+    sessionEnc: null, cookieCount: 0, connectedAt: null, createdAt: new Date().toISOString(),
+  });
+  saveDb();
+}
+
+// ---------- portal auth ----------
+const portalSessions = new Map(); // tokenHash -> {role, username, userId, exp}
+function createPortalSession(who) {
+  const token = crypto.randomBytes(32).toString("base64url");
+  const hash = crypto.createHash("sha256").update(token).digest("hex");
+  portalSessions.set(hash, { ...who, exp: Date.now() + 7 * 24 * 3600 * 1000 });
+  return token;
+}
+function authFromReq(req) {
+  const cookie = req.headers.cookie || "";
+  const m = cookie.match(/(?:^|;\s*)portal_session=([^;]+)/);
+  if (!m) return null;
+  const hash = crypto.createHash("sha256").update(decodeURIComponent(m[1])).digest("hex");
+  const s = portalSessions.get(hash);
+  if (!s || s.exp < Date.now()) { portalSessions.delete(hash); return null; }
+  if (s.role === "user") {
+    const u = db.users.find((x) => x.id === s.userId);
+    if (!u || !u.active || (u.expiresAt && new Date(u.expiresAt) < new Date())) return null;
+  }
+  return s;
+}
+const loginAttempts = new Map(); // ip -> {count, resetAt}
+function loginRateLimited(ip) {
+  const now = Date.now();
+  const r = loginAttempts.get(ip);
+  if (!r || r.resetAt < now) { loginAttempts.set(ip, { count: 1, resetAt: now + 10 * 60 * 1000 }); return false; }
+  r.count += 1;
+  return r.count > 20;
+}
+
+// ---------- URL / SSRF guard ----------
+function isPrivateHost(hostname) {
+  const h = hostname.toLowerCase();
+  if (h === "localhost" || h.endsWith(".local") || h.endsWith(".internal")) return true;
+  const m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (m) {
+    const [a, b] = [Number(m[1]), Number(m[2])];
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 169 && b === 254) return true;
+  }
+  if (h === "::1" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd")) return true;
+  return false;
+}
+function validateAppUrl(raw) {
+  let u;
+  try { u = new URL(raw); } catch { return { error: "URL ta thik na — full URL dao, jemon https://example.com" }; }
+  if (!["http:", "https:"].includes(u.protocol)) return { error: "Shudhu http/https URL cholbe" };
+  if (!ALLOW_PRIVATE && isPrivateHost(u.hostname)) return { error: "Private/localhost URL blocked (ALLOW_PRIVATE_URLS=true dile cholbe)" };
+  return { url: u.toString(), host: u.hostname };
+}
+function allowedHosts(app) {
+  const hosts = [new URL(app.url).hostname.toLowerCase()];
+  for (const d of (app.allowedDomains || "").split(/[,\s]+/).filter(Boolean)) hosts.push(d.toLowerCase().replace(/^\*\./, ""));
+  return hosts;
+}
+function hostAllowed(app, hostname) {
+  const h = hostname.toLowerCase();
+  return allowedHosts(app).some((a) => h === a || h.endsWith("." + a));
+}
+
+// ---------- cookie import parsing ----------
+function normalizeSameSite(v) {
+  if (!v) return undefined;
+  const s = String(v).toLowerCase();
+  if (s === "no_restriction" || s === "none") return "None";
+  if (s === "lax") return "Lax";
+  if (s === "strict") return "Strict";
+  return undefined;
+}
+function parseCookieImport(text, app) {
+  text = (text || "").trim();
+  if (!text) throw new Error("Cookie text khali");
+  const appUrl = new URL(app.url);
+  // Playwright storageState or Cookie-Editor / EditThisCookie JSON
+  if (text.startsWith("{") || text.startsWith("[")) {
+    const parsed = JSON.parse(text);
+    if (parsed && Array.isArray(parsed.cookies)) {
+      // storageState format
+      return { cookies: parsed.cookies.map(normalizeCookie), origins: parsed.origins || [] };
+    }
+    const arr = Array.isArray(parsed) ? parsed : [parsed];
+    return { cookies: arr.map(normalizeCookie), origins: [] };
+  }
+  // Raw Cookie header: a=b; c=d
+  const cookies = text.split(";").map((p) => p.trim()).filter(Boolean).map((pair) => {
+    const i = pair.indexOf("=");
+    if (i < 1) throw new Error("Cookie format bujhte parini: " + pair.slice(0, 40));
+    return {
+      name: pair.slice(0, i).trim(), value: pair.slice(i + 1).trim(),
+      domain: appUrl.hostname, path: "/", secure: appUrl.protocol === "https:", httpOnly: false,
+    };
+  });
+  return { cookies, origins: [] };
+
+  function normalizeCookie(c) {
+    if (!c.name || c.value === undefined) throw new Error("Ekta cookie-te name/value nai");
+    const out = {
+      name: String(c.name), value: String(c.value),
+      domain: c.domain || appUrl.hostname, path: c.path || "/",
+      secure: !!c.secure, httpOnly: !!c.httpOnly,
+    };
+    const ss = normalizeSameSite(c.sameSite);
+    if (ss) out.sameSite = ss;
+    const exp = c.expires ?? c.expirationDate;
+    if (exp && Number(exp) > 0) out.expires = Number(exp);
+    return out;
+  }
+}
+
+// ---------- browser sessions ----------
+let browser = null;
+const liveSessions = new Map(); // id -> session
+function findChromium() {
+  if (process.env.CHROMIUM_PATH) return process.env.CHROMIUM_PATH;
+  try {
+    const cache = path.join(os.homedir(), ".cache", "ms-playwright");
+    const dirs = fs.readdirSync(cache).filter((d) => d.startsWith("chromium-")).sort().reverse();
+    for (const d of dirs) {
+      const exe = path.join(cache, d, "chrome-linux", "chrome");
+      if (fs.existsSync(exe)) return exe;
+    }
+  } catch { /* use Playwright default */ }
+  return undefined;
+}
+async function getBrowser() {
+  if (!browser || !browser.isConnected()) {
+    browser = await chromium.launch({
+      executablePath: findChromium(),
+      args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled"],
+    });
+  }
+  return browser;
+}
+async function openBrowserSession(app, who, mode) {
+  if (liveSessions.size >= MAX_SESSIONS) throw new Error("Server busy — ekhon max session cholche, ektu pore try koro");
+  // one live session per person per app: close the old one
+  for (const [id, s] of liveSessions) {
+    if (s.appId === app.id && s.username === who.username && s.mode === mode) await closeBrowserSession(id);
+  }
+  const br = await getBrowser();
+  let storageState;
+  if (app.sessionEnc) {
+    try { storageState = decryptJSON(app.sessionEnc); } catch { throw new Error("Saved session decrypt hoyni — admin ke abar connect korte bolo"); }
+  }
+  if (mode === "user" && !storageState) throw new Error("Ei app ekhono connect kora hoyni — admin age login kore session save korbe");
+  const context = await br.newContext({
+    viewport: { width: 1280, height: 800 },
+    storageState,
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  });
+  const page = await context.newPage();
+  const session = {
+    id: uid(), appId: app.id, appName: app.name, username: who.username, role: who.role,
+    mode, context, page, clients: new Set(), createdAt: Date.now(), last: Date.now(), cdp: null,
+  };
+  // Domain lock: main-frame document navigations may only go to allowed hosts.
+  await context.route("**/*", async (route) => {
+    try {
+      const req = route.request();
+      if (req.isNavigationRequest() && req.frame() === page.mainFrame()) {
+        const u = new URL(req.url());
+        if (["http:", "https:"].includes(u.protocol) && !hostAllowed(app, u.hostname)) {
+          broadcast(session, { type: "blocked", url: req.url() });
+          return route.abort("blockedbyclient");
+        }
+      }
+    } catch { /* fall through */ }
+    return route.continue().catch(() => {});
+  });
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) broadcast(session, { type: "url", url: page.url(), title: "" });
+  });
+  page.on("popup", async (popup) => {
+    // Keep everything in the one streamed page.
+    try {
+      await popup.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => {});
+      const u = popup.url();
+      await popup.close().catch(() => {});
+      if (u && u !== "about:blank" && hostAllowed(app, new URL(u).hostname)) await page.goto(u).catch(() => {});
+    } catch { /* ignore */ }
+  });
+  liveSessions.set(session.id, session);
+  await page.goto(app.url, { waitUntil: "domcontentloaded", timeout: 45000 }).catch((e) => {
+    broadcast(session, { type: "error", message: "Page load hoyni: " + e.message });
+  });
+  logEvent(mode === "connect" ? "connect-open" : "app-open", `${who.username} -> ${app.name} (${mode})`);
+  return session;
+}
+function broadcast(session, obj) {
+  const msg = JSON.stringify(obj);
+  for (const ws of session.clients) if (ws.readyState === 1) ws.send(msg);
+}
+async function closeBrowserSession(id) {
+  const s = liveSessions.get(id);
+  if (!s) return;
+  liveSessions.delete(id);
+  try { await s.cdp?.send("Page.stopScreencast").catch(() => {}); } catch { /* ignore */ }
+  for (const ws of s.clients) try { ws.close(); } catch { /* ignore */ }
+  try { await s.context.close(); } catch { /* ignore */ }
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, s] of liveSessions) {
+    if (now - s.last > IDLE_MS || now - s.createdAt > HARD_MS) closeBrowserSession(id);
+  }
+}, 30000);
+
+// ---------- HTTP helpers ----------
+function sendJson(res, code, obj, extraHeaders = {}) {
+  res.writeHead(code, { "content-type": "application/json; charset=utf-8", ...extraHeaders });
+  res.end(JSON.stringify(obj));
+}
+function readBody(req) {
+  return new Promise((resolve) => {
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 2_000_000) req.destroy(); });
+    req.on("end", () => {
+      try { resolve(body ? JSON.parse(body) : {}); } catch { resolve({}); }
+    });
+  });
+}
+function publicApp(app) {
+  return {
+    id: app.id, name: app.name, url: app.url, allowedDomains: app.allowedDomains || "",
+    color: app.color || "#7c5cff", demo: !!app.demo,
+    connected: !!app.sessionEnc, cookieCount: app.cookieCount || 0, connectedAt: app.connectedAt,
+  };
+}
+
+// ---------- demo target site (proves the flow without any real account) ----------
+function demoPage(title, inner) {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${title}</title><style>body{font-family:system-ui;background:#0f1220;color:#eef;display:grid;place-items:center;min-height:100vh;margin:0}
+.card{background:#1a1f38;padding:40px;border-radius:20px;width:340px;text-align:center}input,button{width:100%;padding:14px;margin:8px 0;border-radius:10px;border:0;font-size:16px;box-sizing:border-box}
+button{background:#7c5cff;color:#fff;font-weight:700;cursor:pointer}.big{font-size:28px;font-weight:800}</style></head>
+<body><div class="card">${inner}</div></body></html>`;
+}
+function handleDemo(req, res, url) {
+  const loggedIn = /(?:^|;\s*)demo_session=ok/.test(req.headers.cookie || "");
+  if (url.pathname === "/demo" || url.pathname === "/demo/") {
+    res.writeHead(302, { location: loggedIn ? "/demo/dashboard" : "/demo/login" });
+    return res.end();
+  }
+  if (url.pathname === "/demo/login" && req.method === "GET") {
+    res.writeHead(200, { "content-type": "text/html" });
+    return res.end(demoPage("Demo Login", `<div class="big">Demo Site</div><p>Login koro (demo / demo123)</p>
+      <form method="POST" action="/demo/login"><input name="u" placeholder="Username"><input name="p" type="password" placeholder="Password">
+      <button>Login</button></form>`));
+  }
+  if (url.pathname === "/demo/login" && req.method === "POST") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const params = new URLSearchParams(body);
+      if (params.get("u") === "demo" && params.get("p") === "demo123") {
+        res.writeHead(302, { location: "/demo/dashboard", "set-cookie": "demo_session=ok; Path=/demo; HttpOnly; Max-Age=86400" });
+      } else {
+        res.writeHead(302, { location: "/demo/login" });
+      }
+      res.end();
+    });
+    return;
+  }
+  if (url.pathname === "/demo/dashboard") {
+    if (!loggedIn) { res.writeHead(302, { location: "/demo/login" }); return res.end(); }
+    res.writeHead(200, { "content-type": "text/html" });
+    return res.end(demoPage("Demo Dashboard", `<div class="big">✅ Logged in!</div>
+      <p>Tumi ekhon master session diye dhukecho.<br>Password/cookie tumi dekho ni.</p>
+      <p>Counter: <b id="n">0</b></p><button onclick="document.getElementById('n').textContent=++window.c||(window.c=1)">Click kore test koro</button>
+      <p><a style="color:#9db4ff" href="/demo/logout">Logout (demo)</a></p>`));
+  }
+  if (url.pathname === "/demo/logout") {
+    res.writeHead(302, { location: "/demo/login", "set-cookie": "demo_session=; Path=/demo; Max-Age=0" });
+    return res.end();
+  }
+  res.writeHead(404); res.end("not found");
+}
+
+// ---------- main server ----------
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, "http://x");
+  const p = url.pathname;
+  try {
+    if (ENABLE_DEMO && p.startsWith("/demo")) return handleDemo(req, res, url);
+
+    if (p === "/api/health") return sendJson(res, 200, { ok: true, liveSessions: liveSessions.size, maxSessions: MAX_SESSIONS });
+
+    if (p === "/api/me") {
+      const auth = authFromReq(req);
+      return sendJson(res, 200, {
+        setupNeeded: !db.admin,
+        user: auth ? { username: auth.username, role: auth.role } : null,
+      });
+    }
+    if (p === "/api/setup" && req.method === "POST") {
+      if (db.admin) return sendJson(res, 409, { error: "Admin already ache — login koro" });
+      const b = await readBody(req);
+      if (!b.username || !b.password || b.password.length < 6) return sendJson(res, 400, { error: "Username + kompokkhe 6 character password dao" });
+      db.admin = { username: String(b.username).trim(), hash: hashPassword(b.password) };
+      saveDb();
+      const token = createPortalSession({ role: "admin", username: db.admin.username });
+      logEvent("setup", `Admin created: ${db.admin.username}`);
+      return sendJson(res, 201, { ok: true }, { "set-cookie": sessionCookie(token) });
+    }
+    if (p === "/api/login" && req.method === "POST") {
+      const ip = req.socket.remoteAddress || "?";
+      if (loginRateLimited(ip)) return sendJson(res, 429, { error: "Onekbar try hoyeche — 10 minute pore abar" });
+      const b = await readBody(req);
+      const username = String(b.username || "").trim();
+      if (db.admin && username === db.admin.username && verifyPassword(b.password || "", db.admin.hash)) {
+        const token = createPortalSession({ role: "admin", username });
+        logEvent("login", `Admin login: ${username}`);
+        return sendJson(res, 200, { ok: true, role: "admin" }, { "set-cookie": sessionCookie(token) });
+      }
+      const u = db.users.find((x) => x.username === username);
+      if (u && verifyPassword(b.password || "", u.hash)) {
+        if (!u.active) return sendJson(res, 403, { error: "Account off kora ache — admin er sathe kotha bolo" });
+        if (u.expiresAt && new Date(u.expiresAt) < new Date()) return sendJson(res, 403, { error: "Meyad shesh — renew korte admin ke bolo" });
+        const token = createPortalSession({ role: "user", username, userId: u.id });
+        logEvent("login", `User login: ${username}`);
+        return sendJson(res, 200, { ok: true, role: "user" }, { "set-cookie": sessionCookie(token) });
+      }
+      return sendJson(res, 401, { error: "Username/password bhul" });
+    }
+    if (p === "/api/logout" && req.method === "POST") {
+      const auth = authFromReq(req);
+      if (auth) for (const [id, s] of liveSessions) if (s.username === auth.username) await closeBrowserSession(id);
+      return sendJson(res, 200, { ok: true }, { "set-cookie": "portal_session=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax" });
+    }
+
+    // everything below needs login
+    const auth = authFromReq(req);
+    if (p.startsWith("/api/")) {
+      if (!auth) return sendJson(res, 401, { error: "Age login koro" });
+      const isAdmin = auth.role === "admin";
+
+      if (p === "/api/apps" && req.method === "GET") {
+        let apps = db.apps;
+        if (!isAdmin) {
+          const u = db.users.find((x) => x.id === auth.userId);
+          apps = apps.filter((a) => (u?.appIds || []).includes(a.id));
+        }
+        return sendJson(res, 200, { apps: apps.map(publicApp) });
+      }
+
+      // open an app in the streamed browser
+      const openMatch = p.match(/^\/api\/apps\/([^/]+)\/open$/);
+      if (openMatch && req.method === "POST") {
+        const app = db.apps.find((a) => a.id === openMatch[1]);
+        if (!app) return sendJson(res, 404, { error: "App pawa jayni" });
+        const b = await readBody(req);
+        const mode = b.mode === "connect" ? "connect" : "user";
+        if (mode === "connect" && !isAdmin) return sendJson(res, 403, { error: "Connect mode shudhu admin" });
+        if (!isAdmin) {
+          const u = db.users.find((x) => x.id === auth.userId);
+          if (!(u?.appIds || []).includes(app.id)) return sendJson(res, 403, { error: "Ei app e tomar access nai" });
+        }
+        const session = await openBrowserSession(app, auth, mode);
+        return sendJson(res, 201, { sessionId: session.id, appName: app.name, mode, url: session.page.url() });
+      }
+
+      const saveMatch = p.match(/^\/api\/sessions\/([^/]+)\/save$/);
+      if (saveMatch && req.method === "POST") {
+        if (!isAdmin) return sendJson(res, 403, { error: "Shudhu admin session save korte pare" });
+        const s = liveSessions.get(saveMatch[1]);
+        if (!s || s.mode !== "connect") return sendJson(res, 404, { error: "Connect session pawa jayni" });
+        const app = db.apps.find((a) => a.id === s.appId);
+        const state = await s.context.storageState();
+        app.sessionEnc = encryptJSON(state);
+        app.cookieCount = state.cookies.length;
+        app.connectedAt = new Date().toISOString();
+        saveDb();
+        logEvent("session-save", `${app.name}: master session saved (${state.cookies.length} cookies)`);
+        await closeBrowserSession(s.id);
+        return sendJson(res, 200, { ok: true, cookieCount: state.cookies.length });
+      }
+      const closeMatch = p.match(/^\/api\/sessions\/([^/]+)\/close$/);
+      if (closeMatch && req.method === "POST") {
+        const s = liveSessions.get(closeMatch[1]);
+        if (s && (isAdmin || s.username === auth.username)) await closeBrowserSession(s.id);
+        return sendJson(res, 200, { ok: true });
+      }
+
+      // ----- admin only below -----
+      if (p.startsWith("/api/admin/") && !isAdmin) return sendJson(res, 403, { error: "Admin only" });
+
+      if (p === "/api/admin/apps" && req.method === "POST") {
+        const b = await readBody(req);
+        const v = validateAppUrl(b.url || "");
+        if (v.error) return sendJson(res, 400, { error: v.error });
+        if (!b.name?.trim()) return sendJson(res, 400, { error: "App er naam dao" });
+        const app = {
+          id: uid(), name: b.name.trim(), url: v.url, allowedDomains: (b.allowedDomains || "").trim(),
+          color: b.color || "#7c5cff", sessionEnc: null, cookieCount: 0, connectedAt: null,
+          createdAt: new Date().toISOString(),
+        };
+        db.apps.push(app); saveDb();
+        logEvent("app-add", `App added: ${app.name} (${app.url})`);
+        return sendJson(res, 201, { app: publicApp(app) });
+      }
+      const appMatch = p.match(/^\/api\/admin\/apps\/([^/]+)$/);
+      if (appMatch && req.method === "PUT") {
+        const app = db.apps.find((a) => a.id === appMatch[1]);
+        if (!app) return sendJson(res, 404, { error: "App nai" });
+        const b = await readBody(req);
+        if (b.name?.trim()) app.name = b.name.trim();
+        if (b.url) { const v = validateAppUrl(b.url); if (v.error) return sendJson(res, 400, { error: v.error }); app.url = v.url; }
+        if (b.allowedDomains !== undefined) app.allowedDomains = String(b.allowedDomains).trim();
+        if (b.color) app.color = b.color;
+        if (b.disconnect) { app.sessionEnc = null; app.cookieCount = 0; app.connectedAt = null; }
+        saveDb();
+        return sendJson(res, 200, { app: publicApp(app) });
+      }
+      if (appMatch && req.method === "DELETE") {
+        db.apps = db.apps.filter((a) => a.id !== appMatch[1]);
+        for (const u of db.users) u.appIds = (u.appIds || []).filter((id) => id !== appMatch[1]);
+        saveDb();
+        return sendJson(res, 200, { ok: true });
+      }
+      const importMatch = p.match(/^\/api\/admin\/apps\/([^/]+)\/import-cookies$/);
+      if (importMatch && req.method === "POST") {
+        const app = db.apps.find((a) => a.id === importMatch[1]);
+        if (!app) return sendJson(res, 404, { error: "App nai" });
+        const b = await readBody(req);
+        let state;
+        try { state = parseCookieImport(b.text, app); } catch (e) { return sendJson(res, 400, { error: "Cookie parse hoyni: " + e.message }); }
+        if (!state.cookies.length) return sendJson(res, 400, { error: "Kono cookie pawa jayni" });
+        app.sessionEnc = encryptJSON(state);
+        app.cookieCount = state.cookies.length;
+        app.connectedAt = new Date().toISOString();
+        saveDb();
+        logEvent("cookie-import", `${app.name}: ${state.cookies.length} cookies imported`);
+        return sendJson(res, 200, { ok: true, cookieCount: state.cookies.length });
+      }
+      const testMatch = p.match(/^\/api\/admin\/apps\/([^/]+)\/test$/);
+      if (testMatch && req.method === "POST") {
+        const app = db.apps.find((a) => a.id === testMatch[1]);
+        if (!app) return sendJson(res, 404, { error: "App nai" });
+        if (!app.sessionEnc) return sendJson(res, 400, { error: "Age connect/import koro" });
+        const br = await getBrowser();
+        const ctx = await br.newContext({ storageState: decryptJSON(app.sessionEnc), viewport: { width: 1280, height: 800 } });
+        try {
+          const page = await ctx.newPage();
+          await page.goto(app.url, { waitUntil: "domcontentloaded", timeout: 45000 });
+          await page.waitForTimeout(1500);
+          const finalUrl = page.url();
+          const title = await page.title().catch(() => "");
+          const looksLoggedOut = /login|signin|sign-in|auth/i.test(finalUrl);
+          return sendJson(res, 200, { ok: true, finalUrl, title, looksLoggedOut });
+        } finally { await ctx.close().catch(() => {}); }
+      }
+
+      if (p === "/api/admin/users" && req.method === "GET") {
+        return sendJson(res, 200, {
+          users: db.users.map((u) => ({ id: u.id, username: u.username, active: u.active, expiresAt: u.expiresAt, appIds: u.appIds || [], createdAt: u.createdAt })),
+        });
+      }
+      if (p === "/api/admin/users" && req.method === "POST") {
+        const b = await readBody(req);
+        const username = String(b.username || "").trim();
+        if (!username || !b.password || b.password.length < 6) return sendJson(res, 400, { error: "Username + kompokkhe 6 character password dao" });
+        if (username === db.admin?.username || db.users.some((u) => u.username === username)) return sendJson(res, 409, { error: "Ei username already ache" });
+        const days = Number(b.days || 0);
+        const user = {
+          id: uid(), username, hash: hashPassword(b.password), active: true,
+          appIds: Array.isArray(b.appIds) ? b.appIds : [],
+          expiresAt: days > 0 ? new Date(Date.now() + days * 86400000).toISOString() : null,
+          createdAt: new Date().toISOString(),
+        };
+        db.users.push(user); saveDb();
+        logEvent("user-add", `User created: ${username} (${days || "no"} day plan)`);
+        return sendJson(res, 201, { ok: true, id: user.id });
+      }
+      const userMatch = p.match(/^\/api\/admin\/users\/([^/]+)$/);
+      if (userMatch && req.method === "PUT") {
+        const u = db.users.find((x) => x.id === userMatch[1]);
+        if (!u) return sendJson(res, 404, { error: "User nai" });
+        const b = await readBody(req);
+        if (b.active !== undefined) u.active = !!b.active;
+        if (Array.isArray(b.appIds)) u.appIds = b.appIds;
+        if (b.days !== undefined) u.expiresAt = Number(b.days) > 0 ? new Date(Date.now() + Number(b.days) * 86400000).toISOString() : null;
+        if (b.password) { if (b.password.length < 6) return sendJson(res, 400, { error: "Password choto" }); u.hash = hashPassword(b.password); }
+        saveDb();
+        if (!u.active) for (const [id, s] of liveSessions) if (s.username === u.username) await closeBrowserSession(id);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (userMatch && req.method === "DELETE") {
+        const u = db.users.find((x) => x.id === userMatch[1]);
+        db.users = db.users.filter((x) => x.id !== userMatch[1]);
+        saveDb();
+        if (u) for (const [id, s] of liveSessions) if (s.username === u.username) await closeBrowserSession(id);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (p === "/api/admin/logs" && req.method === "GET") return sendJson(res, 200, { logs: db.logs.slice(0, 100) });
+      if (p === "/api/admin/live" && req.method === "GET") {
+        return sendJson(res, 200, {
+          live: [...liveSessions.values()].map((s) => ({ id: s.id, username: s.username, appName: s.appName, mode: s.mode, since: new Date(s.createdAt).toISOString() })),
+        });
+      }
+      return sendJson(res, 404, { error: "Not found" });
+    }
+
+    // static files
+    const filePath = path.join(ROOT, "public", p === "/" ? "index.html" : p);
+    if (!filePath.startsWith(path.join(ROOT, "public"))) { res.writeHead(403); return res.end(); }
+    fs.readFile(filePath, (err, data) => {
+      if (err) { res.writeHead(404); return res.end("not found"); }
+      const type = filePath.endsWith(".html") ? "text/html" : filePath.endsWith(".js") ? "text/javascript" : filePath.endsWith(".css") ? "text/css" : "application/octet-stream";
+      res.writeHead(200, { "content-type": type + "; charset=utf-8" });
+      res.end(data);
+    });
+  } catch (e) {
+    console.error(e);
+    sendJson(res, 500, { error: e.message || "Server error" });
+  }
+});
+function sessionCookie(token) {
+  const secure = process.env.COOKIE_SECURE === "true" ? "; Secure" : "";
+  return `portal_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 3600}${secure}`;
+}
+
+// ---------- WebSocket: screencast + input ----------
+const wss = new WebSocketServer({ server, path: "/ws" });
+wss.on("connection", async (ws, req) => {
+  const auth = authFromReq(req);
+  const url = new URL(req.url, "http://x");
+  const session = liveSessions.get(url.searchParams.get("session") || "");
+  if (!auth || !session || (auth.role !== "admin" && session.username !== auth.username)) {
+    ws.close(4003, "Forbidden");
+    return;
+  }
+  session.clients.add(ws);
+  session.last = Date.now();
+  try {
+    if (!session.cdp) {
+      const cdp = await session.context.newCDPSession(session.page);
+      session.cdp = cdp;
+      cdp.on("Page.screencastFrame", async ({ data, sessionId }) => {
+        broadcast(session, { type: "frame", data });
+        try { await cdp.send("Page.screencastFrameAck", { sessionId }); } catch { /* closed */ }
+      });
+      await cdp.send("Page.startScreencast", { format: "jpeg", quality: 65, everyNthFrame: 1, maxWidth: 1280, maxHeight: 800 });
+    }
+    ws.send(JSON.stringify({ type: "url", url: session.page.url() }));
+  } catch (e) {
+    ws.send(JSON.stringify({ type: "error", message: e.message }));
+  }
+  ws.on("message", async (raw) => {
+    session.last = Date.now();
+    let m;
+    try { m = JSON.parse(raw); } catch { return; }
+    const page = session.page;
+    try {
+      if (m.type === "mouse") {
+        const x = Math.max(0, Math.min(1, m.x)) * 1280;
+        const y = Math.max(0, Math.min(1, m.y)) * 800;
+        await page.mouse.move(x, y);
+        if (m.event === "down") await page.mouse.down();
+        if (m.event === "up") await page.mouse.up();
+      } else if (m.type === "wheel") {
+        await page.mouse.wheel(m.deltaX || 0, m.deltaY || 0);
+      } else if (m.type === "key") {
+        await page.keyboard.press(m.key);
+      } else if (m.type === "type") {
+        await page.keyboard.insertText(String(m.text || "").slice(0, 2000));
+      } else if (m.type === "navigate") {
+        if (m.action === "back") await page.goBack().catch(() => {});
+        if (m.action === "forward") await page.goForward().catch(() => {});
+        if (m.action === "reload") await page.reload().catch(() => {});
+        if (m.action === "home") {
+          const app = db.apps.find((a) => a.id === session.appId);
+          if (app) await page.goto(app.url).catch(() => {});
+        }
+        broadcast(session, { type: "url", url: page.url() });
+      } else if (m.type === "close") {
+        await closeBrowserSession(session.id);
+      }
+    } catch { /* page may have navigated/closed */ }
+  });
+  ws.on("close", () => session.clients.delete(ws));
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`SessionGate running on http://localhost:${PORT}`);
+  if (!db.admin) console.log("First run: open the site and create the admin account.");
+});

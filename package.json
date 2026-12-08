@@ -1,0 +1,1 @@
+{"dependencies":{"playwright":"1.49.1","ws":"8.18.0"},"description":"Extension-free cookie-session portal: admin logs in once, users open the site already logged in through an isolated streamed cloud browser.","engines":{"node":">=18"},"name":"sessiongate-cookie-portal","private":true,"scripts":{"start":"node server.js","test":"node tests/e2e.js"},"version":"1.0.0"}
