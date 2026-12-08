@@ -300,7 +300,13 @@ async function openBrowserSession(app, who, mode) {
 }
 function broadcast(session, obj) {
   const msg = JSON.stringify(obj);
-  for (const ws of session.clients) if (ws.readyState === 1) ws.send(msg);
+  for (const ws of session.clients) {
+    if (ws.readyState !== 1) continue;
+    // Slow customer net: drop stale motion frames instead of queueing them;
+    // the sharp still that follows still gets through.
+    if (obj.type === "frame" && obj.mime === "image/jpeg" && ws.bufferedAmount > 512 * 1024) continue;
+    ws.send(msg);
+  }
 }
 async function closeBrowserSession(id) {
   const s = liveSessions.get(id);
@@ -597,6 +603,77 @@ function handleDemo(req, res, url) {
   res.writeHead(404); res.end("not found");
 }
 
+// ---------- Studio generation jobs (queue, one at a time) ----------
+const studioJobs = new Map();
+let studioQueue = Promise.resolve();
+function studioCredits(auth) {
+  if (auth.role === "admin") { if (db.admin.credits == null) db.admin.credits = 45000; return db.admin; }
+  const u = db.users.find((x) => x.id === auth.userId);
+  if (u && u.credits == null) u.credits = 45000;
+  return u;
+}
+// Backend server pool: jobs auto-switch to the least-loaded healthy server.
+function studioServers() {
+  if (!db.studioServers) {
+    db.studioServers = [
+      { id: "srv-1", name: "Server 1", active: true, activeJobs: 0, doneJobs: 0, failedJobs: 0, unhealthyUntil: 0 },
+      { id: "srv-2", name: "Server 2", active: true, activeJobs: 0, doneJobs: 0, failedJobs: 0, unhealthyUntil: 0 },
+      { id: "srv-3", name: "Server 3", active: true, activeJobs: 0, doneJobs: 0, failedJobs: 0, unhealthyUntil: 0 },
+    ];
+    saveDb();
+  }
+  return db.studioServers;
+}
+function pickStudioServer(excludeId) {
+  const now = Date.now();
+  const pool = studioServers().filter((s) => s.active && s.id !== excludeId && (s.unhealthyUntil || 0) < now && s.activeJobs < (s.maxJobs || 1));
+  if (!pool.length) return null;
+  pool.sort((a, b) => (a.activeJobs - b.activeJobs) || (a.doneJobs - b.doneJobs));
+  return pool[0];
+}
+async function runStudioJob(job) {
+  job.status = "running";
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let server = pickStudioServer(attempt ? job.serverId : null);
+    while (!server) { // all servers busy: wait in queue until one frees up
+      job.status = "queued";
+      await new Promise((r) => setTimeout(r, 1000));
+      server = pickStudioServer(attempt ? job.serverId : null);
+    }
+    job.status = "running";
+    job.serverId = server.id; job.serverName = server.name; job.attempt = attempt + 1;
+    server.activeJobs++;
+    try {
+      await executeOnServer(job, server);
+      server.doneJobs++;
+      job.status = "done";
+      logEvent("studio-job", `${job.id} done on ${server.name} (attempt ${attempt + 1})`);
+      return;
+    } catch (e) {
+      lastError = e;
+      server.failedJobs++;
+      server.unhealthyUntil = Date.now() + 60 * 1000; // 1 min cooldown, traffic switches away
+      logEvent("studio-job", `${server.name} failed (${e.message}) — auto-switching server`);
+    } finally {
+      server.activeJobs = Math.max(0, server.activeJobs - 1);
+      saveDb();
+    }
+  }
+  job.status = "failed";
+  job.error = lastError ? lastError.message : "Generation failed";
+}
+async function executeOnServer(job, server) {
+  // DEMO worker: proves UI -> queue -> result loop. Real worker drives the
+  // connected backend browser and returns the generated media URLs.
+  await new Promise((r) => setTimeout(r, 4000));
+  job.results = Array.from({ length: job.count }, (_, i) => {
+    const label = `${job.mode === "video" ? "VIDEO" : "IMAGE"} ${i + 1}/${job.count} · ${job.model || ""} · ${job.aspect || ""}`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2a1e63"/><stop offset="1" stop-color="#063b36"/></linearGradient></defs><rect width="1280" height="720" fill="url(#g)"/><text x="640" y="330" font-family="sans-serif" font-size="44" fill="#fff" text-anchor="middle">${label.replace(/&/g,"&amp;")}</text><text x="640" y="395" font-family="sans-serif" font-size="30" fill="#cfd6ff" text-anchor="middle">${String(job.prompt).slice(0,60).replace(/&/g,"&amp;").replace(/</g,"&lt;")}</text><text x="640" y="455" font-family="sans-serif" font-size="24" fill="#8f9bbd" text-anchor="middle">DEMO result — backend worker not connected yet</text></svg>`;
+    return "data:image/svg+xml;base64," + Buffer.from(svg).toString("base64");
+  });
+}
+
 // ---------- main server ----------
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
@@ -663,6 +740,58 @@ const server = http.createServer(async (req, res) => {
           apps = apps.filter((a) => (u?.appIds || []).includes(a.id));
         }
         return sendJson(res, 200, { apps: apps.map(publicApp) });
+      }
+
+      if (p === "/api/studio/servers" && req.method === "GET") {
+        if (!isAdmin) return sendJson(res, 403, { error: "Shudhu admin" });
+        return sendJson(res, 200, { servers: studioServers() });
+      }
+      if (p === "/api/studio/servers" && req.method === "POST") {
+        if (!isAdmin) return sendJson(res, 403, { error: "Shudhu admin" });
+        const b = await readBody(req);
+        const s = { id: "srv-" + Date.now().toString(36), name: String(b.name || "Server").slice(0, 60),
+          appId: b.appId || null, active: true, activeJobs: 0, doneJobs: 0, failedJobs: 0, unhealthyUntil: 0 };
+        studioServers().push(s); saveDb();
+        return sendJson(res, 201, { server: s });
+      }
+      const srvMatch = p.match(/^\/api\/studio\/servers\/([^/]+)$/);
+      if (srvMatch && req.method === "PUT") {
+        if (!isAdmin) return sendJson(res, 403, { error: "Shudhu admin" });
+        const s = studioServers().find((x) => x.id === srvMatch[1]);
+        if (!s) return sendJson(res, 404, { error: "Server pawa jayni" });
+        const b = await readBody(req);
+        if (b.name) s.name = String(b.name).slice(0, 60);
+        if (typeof b.active === "boolean") s.active = b.active;
+        if (b.appId !== undefined) s.appId = b.appId;
+        saveDb();
+        return sendJson(res, 200, { server: s });
+      }
+      if (p === "/api/studio/jobs" && req.method === "POST") {
+        const b = await readBody(req);
+        const prompt = String(b.prompt || "").trim();
+        if (!prompt) return sendJson(res, 400, { error: "Prompt dao" });
+        const count = Math.max(1, Math.min(4, Math.round(b.count || 1)));
+        const mode = b.mode === "video" ? "video" : "image";
+        const cost = count * (mode === "video" ? 15 : 10);
+        const holder = studioCredits(auth);
+        if (!holder) return sendJson(res, 403, { error: "Account pawa jayni" });
+        if (holder.credits < cost) return sendJson(res, 402, { error: "Credits nai", credits: holder.credits });
+        holder.credits -= cost; saveDb();
+        const job = { id: "job-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+          username: auth.username, prompt, mode, count, model: b.model || "", aspect: b.aspect || "",
+          duration: b.duration || null, resolution: b.resolution || null, cost,
+          status: "queued", results: [], createdAt: new Date().toISOString() };
+        studioJobs.set(job.id, job);
+        const position = [...studioJobs.values()].filter((j) => j.status === "queued" || j.status === "running").length;
+        runStudioJob(job).catch((e) => { job.status = "failed"; job.error = e.message; });
+        logEvent("studio-job", `${auth.username}: ${mode} x${count} (${cost} credits)`);
+        return sendJson(res, 201, { id: job.id, status: job.status, position, credits: holder.credits });
+      }
+      const jobMatch = p.match(/^\/api\/studio\/jobs\/([^/]+)$/);
+      if (jobMatch && req.method === "GET") {
+        const job = studioJobs.get(jobMatch[1]);
+        if (!job || (auth.role !== "admin" && job.username !== auth.username)) return sendJson(res, 404, { error: "Job pawa jayni" });
+        return sendJson(res, 200, { id: job.id, status: job.status, results: job.results, error: job.error || null, server: job.serverName || null, attempt: job.attempt || 0 });
       }
 
       // open an app in the streamed browser
@@ -851,7 +980,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     // static files
-    const filePath = path.join(ROOT, "public", p === "/" ? "index.html" : p);
+    if ((p === "/studio" || p === "/studio.html") && !auth) {
+      res.writeHead(302, { location: "/" }); return res.end();
+    }
+    const filePath = path.join(ROOT, "public", p === "/" ? "index.html" : p === "/studio" ? "studio.html" : p);
     if (!filePath.startsWith(path.join(ROOT, "public"))) { res.writeHead(403); return res.end(); }
     fs.readFile(filePath, (err, data) => {
       if (err) { res.writeHead(404); return res.end("not found"); }
@@ -886,10 +1018,20 @@ wss.on("connection", async (ws, req) => {
       const cdp = await session.context.newCDPSession(session.page);
       session.cdp = cdp;
       cdp.on("Page.screencastFrame", async ({ data, sessionId }) => {
-        broadcast(session, { type: "frame", data });
+        broadcast(session, { type: "frame", data, mime: "image/jpeg" });
         try { await cdp.send("Page.screencastFrameAck", { sessionId }); } catch { /* closed */ }
+        // Hybrid clarity: motion frames are light JPEG; once the page settles,
+        // send one sharp WebP still so text is crystal clear even on slow nets.
+        clearTimeout(session.sharpTimer);
+        session.sharpTimer = setTimeout(async () => {
+          try {
+            const shot = await cdp.send("Page.captureScreenshot", { format: "webp", quality: session.sharpQuality || 95 });
+            broadcast(session, { type: "frame", data: shot.data, mime: "image/webp" });
+          } catch { /* closed */ }
+        }, 350);
       });
-      await cdp.send("Page.startScreencast", { format: "jpeg", quality: 65, everyNthFrame: 1, maxWidth: 1280, maxHeight: 800 });
+      session.vw = session.vw || 1280; session.vh = session.vh || 800; session.quality = session.quality || 82;
+      await cdp.send("Page.startScreencast", { format: "jpeg", quality: session.quality, everyNthFrame: 1, maxWidth: session.vw, maxHeight: session.vh });
     }
     ws.send(JSON.stringify({ type: "url", url: session.page.url() }));
   } catch (e) {
@@ -902,8 +1044,8 @@ wss.on("connection", async (ws, req) => {
     const page = session.page;
     try {
       if (m.type === "mouse") {
-        const x = Math.max(0, Math.min(1, m.x)) * 1280;
-        const y = Math.max(0, Math.min(1, m.y)) * 800;
+        const x = Math.max(0, Math.min(1, m.x)) * (session.vw || 1280);
+        const y = Math.max(0, Math.min(1, m.y)) * (session.vh || 800);
         await page.mouse.move(x, y);
         if (m.event === "down") await page.mouse.down();
         if (m.event === "up") await page.mouse.up();
@@ -913,6 +1055,25 @@ wss.on("connection", async (ws, req) => {
         await page.keyboard.press(m.key);
       } else if (m.type === "type") {
         await page.keyboard.insertText(String(m.text || "").slice(0, 2000));
+      } else if (m.type === "resize") {
+        const w = Math.max(800, Math.min(1920, Math.round(m.w || 1280)));
+        const h = Math.max(500, Math.min(1200, Math.round(m.h || 800)));
+        if (w !== session.vw || h !== session.vh) {
+          session.vw = w; session.vh = h;
+          await page.setViewportSize({ width: w, height: h }).catch(() => {});
+          if (session.cdp) {
+            await session.cdp.send("Page.stopScreencast").catch(() => {});
+            await session.cdp.send("Page.startScreencast", { format: "jpeg", quality: session.quality || 82, everyNthFrame: 1, maxWidth: w, maxHeight: h }).catch(() => {});
+          }
+        }
+      } else if (m.type === "quality") {
+        const modes = { auto: [82, 95], clear: [92, 98], smooth: [60, 90] };
+        const [q, sq] = modes[m.mode] || modes.auto;
+        session.quality = q; session.sharpQuality = sq;
+        if (session.cdp) {
+          await session.cdp.send("Page.stopScreencast").catch(() => {});
+          await session.cdp.send("Page.startScreencast", { format: "jpeg", quality: q, everyNthFrame: 1, maxWidth: session.vw || 1280, maxHeight: session.vh || 800 }).catch(() => {});
+        }
       } else if (m.type === "navigate") {
         if (m.action === "back") await page.goBack().catch(() => {});
         if (m.action === "forward") await page.goForward().catch(() => {});
