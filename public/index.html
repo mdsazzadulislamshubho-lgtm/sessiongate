@@ -39,7 +39,7 @@
   #viewerBar{display:flex;gap:8px;align-items:center;padding:10px 12px;background:#10162e;border-bottom:1px solid var(--line);flex-wrap:wrap}
   #viewerBar .urlbox{flex:1;min-width:180px;background:#0b0f24;border:1px solid var(--line);border-radius:10px;padding:9px 12px;color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #screenWrap{flex:1;display:grid;place-items:center;overflow:hidden;background:#000}
-  #screen{max-width:100%;max-height:100%;aspect-ratio:1280/800;background:#111;touch-action:none;user-select:none;-webkit-user-select:none}
+  #screen{max-width:100%;max-height:100%;background:#111;touch-action:none;user-select:none;-webkit-user-select:none}
   #toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#1c2450;border:1px solid var(--line);padding:12px 20px;border-radius:14px;display:none;z-index:99;box-shadow:0 12px 40px rgba(0,0,0,.5)}
   .checkrow{display:flex;gap:8px;align-items:center;margin:6px 0}.checkrow input{width:auto;margin:0}
   dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:20px;max-width:560px;width:92vw;padding:26px}
@@ -58,6 +58,11 @@
     <button class="ghost small" onclick="nav('home')">⌂ Home</button>
     <div class="urlbox" id="viewerUrl">loading…</div>
     <button class="teal small" id="saveBtn" style="display:none" onclick="saveSession()">💾 Login hoyeche — Session Save koro</button>
+    <select id="qualitySel" onchange="setQuality(this.value)" style="width:auto;padding:7px 9px" title="Stream quality">
+      <option value="auto">⚖ Auto</option><option value="clear">🔍 Clear</option><option value="smooth">⚡ Smooth</option>
+    </select>
+    <span id="streamStats" class="muted" style="font-size:12px;min-width:110px"></span>
+    <button class="ghost small" onclick="toggleFullscreen()">⛶ Fullscreen</button>
     <button class="ghost small" onclick="toggleKeyboard()">⌨ Keyboard</button>
     <button class="danger small" onclick="closeViewer()">✕ Close</button>
   </div>
@@ -318,19 +323,45 @@ async function openApp(id, mode){
     document.getElementById('viewer').style.display='flex';
     document.getElementById('saveBtn').style.display = mode==='connect' ? '' : 'none';
     document.getElementById('viewerUrl').textContent=d.url||'loading…';
-    const proto=location.protocol==='https:'?'wss':'ws';
-    ws=new WebSocket(`${proto}://${location.host}/ws?session=${d.sessionId}`);
-    ws.onmessage=(ev)=>{
-      const m=JSON.parse(ev.data);
-      if(m.type==='frame') document.getElementById('screen').src='data:image/jpeg;base64,'+m.data;
-      if(m.type==='url') document.getElementById('viewerUrl').textContent=m.url;
-      if(m.type==='blocked') toast('⛔ Ei domain-e jawa allowed na: '+m.url);
-      if(m.type==='error') toast(m.message);
-    };
-    ws.onclose=()=>{ if(currentSession) toast('Session bondho hoyeche'); };
+    connectWs(d.sessionId);
   }catch(e){ toast(e.message); }
 }
 function send(obj){ if(ws && ws.readyState===1) ws.send(JSON.stringify(obj)); }
+let frameCount=0, frameBytes=0, statsTimer=null;
+function connectWs(sessionId){
+  const proto=location.protocol==='https:'?'wss':'ws';
+  ws=new WebSocket(`${proto}://${location.host}/ws?session=${sessionId}`);
+  ws.onopen=()=>{ sendResize(); };
+  ws.onmessage=(ev)=>{
+    const m=JSON.parse(ev.data);
+    if(m.type==='frame'){ document.getElementById('screen').src='data:'+(m.mime||'image/jpeg')+';base64,'+m.data; frameCount++; frameBytes+=m.data.length*0.75; }
+    if(m.type==='url') document.getElementById('viewerUrl').textContent=m.url;
+    if(m.type==='blocked') toast('⛔ Ei domain-e jawa allowed na: '+m.url);
+    if(m.type==='error') toast(m.message);
+  };
+  ws.onclose=()=>{ if(currentSession){ toast('Connection geche — abar connect hocche…'); setTimeout(()=>{ if(currentSession) connectWs(currentSession); },1500); } };
+  clearInterval(statsTimer);
+  statsTimer=setInterval(()=>{
+    const el=document.getElementById('streamStats');
+    if(el && currentSession) el.textContent=`${frameCount} fps · ${Math.round(frameBytes*8/1024)} kbps`;
+    frameCount=0; frameBytes=0;
+  },1000);
+}
+function sendResize(){
+  const wrap=document.getElementById('screenWrap');
+  const w=Math.min(1920, Math.max(800, Math.round(wrap.clientWidth)));
+  const h=Math.min(1200, Math.max(500, Math.round(wrap.clientHeight)));
+  send({type:'resize', w, h});
+}
+let resizeTimer=null;
+window.addEventListener('resize', ()=>{ if(!currentSession) return; clearTimeout(resizeTimer); resizeTimer=setTimeout(sendResize,400); });
+function setQuality(mode){ send({type:'quality', mode}); toast('Quality: '+mode); }
+function toggleFullscreen(){
+  const v=document.getElementById('viewer');
+  if(document.fullscreenElement) document.exitFullscreen();
+  else if(v.requestFullscreen) v.requestFullscreen();
+  setTimeout(sendResize,600);
+}
 function nav(action){ send({type:'navigate', action}); }
 async function saveSession(){
   try{
