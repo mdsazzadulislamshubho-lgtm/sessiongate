@@ -339,6 +339,199 @@ function publicApp(app) {
   };
 }
 
+// ---------- proxy mode (no stream, no extension) ----------
+// The target site is fetched by THIS server with the master cookies injected,
+// and served back under /proxy/<appId>/... so the page runs natively in the
+// user's own browser (smooth, no video stream) while cookies never leave the
+// server: Set-Cookie is stripped and kept in a per-user server-side jar.
+const proxyJars = new Map(); // username|appId -> {cookies: Map, seededAt}
+function proxyJar(app, username) {
+  const key = username + "|" + app.id;
+  let jar = proxyJars.get(key);
+  if (!jar) {
+    jar = { cookies: new Map(), seededAt: Date.now() };
+    if (app.sessionEnc) {
+      try {
+        const state = decryptJSON(app.sessionEnc);
+        for (const c of state.cookies || []) {
+          jar.cookies.set(`${c.name}|${c.domain}|${c.path || "/"}`, { ...c });
+        }
+        jar.origins = state.origins || [];
+      } catch { /* start empty */ }
+    }
+    proxyJars.set(key, jar);
+  }
+  return jar;
+}
+function jarCookieHeader(jar, targetUrl) {
+  const now = Date.now() / 1000;
+  const pairs = [];
+  for (const c of jar.cookies.values()) {
+    if (c.expires && c.expires > 0 && c.expires < now) continue;
+    const dom = (c.domain || "").replace(/^\./, "").toLowerCase();
+    const host = targetUrl.hostname.toLowerCase();
+    if (dom && host !== dom && !host.endsWith("." + dom)) continue;
+    if (c.path && !targetUrl.pathname.startsWith(c.path)) continue;
+    if (c.secure && targetUrl.protocol !== "https:") continue;
+    pairs.push(`${c.name}=${c.value}`);
+  }
+  return pairs.join("; ");
+}
+function jarStoreSetCookie(jar, setCookie, targetUrl) {
+  // One Set-Cookie string (fetch getSetCookie gives an array).
+  const parts = setCookie.split(";").map((s) => s.trim());
+  const first = parts.shift();
+  const i = first.indexOf("=");
+  if (i < 1) return;
+  const cookie = {
+    name: first.slice(0, i), value: first.slice(i + 1),
+    domain: targetUrl.hostname, path: "/", secure: targetUrl.protocol === "https:", httpOnly: false,
+  };
+  for (const attr of parts) {
+    const [k, v] = attr.split("=").map((s) => (s || "").trim());
+    const lk = k.toLowerCase();
+    if (lk === "domain" && v) cookie.domain = v.replace(/^\./, "");
+    if (lk === "path" && v) cookie.path = v;
+    if (lk === "secure") cookie.secure = true;
+    if (lk === "httponly") cookie.httpOnly = true;
+    if (lk === "expires" && v) cookie.expires = Math.floor(new Date(v).getTime() / 1000);
+    if (lk === "max-age" && v) cookie.expires = Math.floor(Date.now() / 1000) + Number(v);
+  }
+  const key = `${cookie.name}|${cookie.domain}|${cookie.path}`;
+  if (cookie.expires && cookie.expires < Date.now() / 1000) jar.cookies.delete(key);
+  else jar.cookies.set(key, cookie);
+}
+function proxyPrefix(appId, host, app) {
+  const appHost = new URL(app.url).hostname;
+  return host && host !== appHost ? `/proxy/${appId}/@${host}` : `/proxy/${appId}`;
+}
+function rewriteProxyUrl(raw, app, currentHost) {
+  // Returns a proxied path for absolute/relative-to-root URLs on allowed hosts.
+  try {
+    if (!raw || raw.startsWith("data:") || raw.startsWith("blob:") || raw.startsWith("javascript:") || raw.startsWith("#") || raw.startsWith("mailto:") || raw.startsWith("tel:")) return raw;
+    const appUrl = new URL(app.url);
+    const u = new URL(raw, `${appUrl.protocol}//${currentHost || appUrl.hostname}`);
+    if (!["http:", "https:"].includes(u.protocol)) return raw;
+    if (!hostAllowed(app, u.hostname)) return raw; // external links stay external
+    return proxyPrefix(app.id, u.hostname, app) + u.pathname + u.search + u.hash;
+  } catch { return raw; }
+}
+function proxyInjectScript(app, jar, currentHost) {
+  const prefix = proxyPrefix(app.id, currentHost, app);
+  const appHost = new URL(app.url).hostname;
+  const seed = (jar.origins || []).filter((o) => {
+    try { return new URL(o.origin).hostname === (currentHost || appHost); } catch { return false; }
+  }).flatMap((o) => o.localStorage || []);
+  return `<script>(function(){
+var PREFIX=${JSON.stringify(prefix)},APPID=${JSON.stringify(app.id)};
+try{var seed=${JSON.stringify(seed)};var flag="sg-seeded-"+APPID;
+if(seed.length&&!sessionStorage.getItem(flag)){seed.forEach(function(i){try{localStorage.setItem(i.name,i.value)}catch(e){}});sessionStorage.setItem(flag,"1");}}catch(e){}
+function rw(u){try{if(typeof u!=="string")return u;
+if(u.startsWith("/")&&!u.startsWith("//")&&!u.startsWith("/proxy/"))return PREFIX+u;
+var x=new URL(u,location.href);
+if((x.protocol==="http:"||x.protocol==="https:")&&x.host!==location.host){/* absolute target URL: leave, server rewrites known hosts in HTML */}
+return u;}catch(e){return u}}
+var of=window.fetch;window.fetch=function(i,o){try{if(typeof i==="string")i=rw(i);else if(i&&i.url)i=new Request(rw(i.url),i);}catch(e){}return of.call(this,i,o)};
+var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=rw(u);return xo.apply(this,arguments)};
+var OW=window.WebSocket;window.WebSocket=function(u,p){try{var x=new URL(u,location.href);
+if(x.host!==location.host||x.pathname.startsWith("/proxy/")===false){var proto=location.protocol==="https:"?"wss:":"ws:";
+u=proto+"//"+location.host+PREFIX+x.pathname+x.search;}}catch(e){}
+return p?new OW(u,p):new OW(u)};window.WebSocket.prototype=OW.prototype;
+["pushState","replaceState"].forEach(function(k){var orig=history[k];history[k]=function(s,t,u){if(u)u=rw(String(u));return orig.call(this,s,t,u)}});
+document.addEventListener("click",function(e){var a=e.target.closest&&e.target.closest("a[href]");if(!a)return;
+var h=a.getAttribute("href");if(h&&h.startsWith("/")&&!h.startsWith("/proxy/"))a.setAttribute("href",PREFIX+h);},true);
+})();</script>`;
+}
+async function handleProxy(req, res, url) {
+  const m = url.pathname.match(/^\/proxy\/([^/]+)(\/.*)?$/);
+  if (!m) return false;
+  const auth = authFromReq(req);
+  if (!auth) { res.writeHead(302, { location: "/" }); res.end(); return true; }
+  const app = db.apps.find((a) => a.id === m[1]);
+  if (!app) { res.writeHead(404); res.end("app not found"); return true; }
+  if (auth.role !== "admin") {
+    const u = db.users.find((x) => x.id === auth.userId);
+    if (!(u?.appIds || []).includes(app.id)) { res.writeHead(403); res.end("no access"); return true; }
+  }
+  if (!app.sessionEnc) { res.writeHead(409, { "content-type": "text/html" }); res.end("<h2>Age admin Connect kore session save korbe, tarpor proxy cholbe.</h2>"); return true; }
+  let rest = m[2] || "/";
+  if (rest === "/") {
+    // Land on the app's own start path.
+    const start = new URL(app.url);
+    if (start.pathname !== "/") {
+      res.writeHead(302, { location: `/proxy/${app.id}${start.pathname}${start.search}` });
+      res.end();
+      return true;
+    }
+  }
+  let targetHost = new URL(app.url).hostname;
+  const hostMatch = rest.match(/^\/@([^/]+)(\/.*)?$/);
+  if (hostMatch) { targetHost = hostMatch[1]; rest = hostMatch[2] || "/"; }
+  if (!hostAllowed(app, targetHost)) { res.writeHead(403); res.end("domain not allowed"); return true; }
+  const appUrl = new URL(app.url);
+  const targetOrigin = `${appUrl.protocol}//${targetHost === appUrl.hostname ? appUrl.host : targetHost}`;
+  const target = new URL(rest + url.search, targetOrigin);
+  const jar = proxyJar(app, auth.username);
+
+  const headers = {};
+  for (const [k, v] of Object.entries(req.headers)) {
+    if (["host", "cookie", "connection", "content-length", "accept-encoding"].includes(k)) continue;
+    headers[k] = v;
+  }
+  headers["cookie"] = jarCookieHeader(jar, target);
+  headers["origin"] = targetOrigin;
+  headers["referer"] = target.toString();
+  let body;
+  if (!["GET", "HEAD"].includes(req.method)) {
+    body = await new Promise((resolve) => {
+      const chunks = []; let size = 0;
+      req.on("data", (c) => { size += c.length; if (size < 25_000_000) chunks.push(c); });
+      req.on("end", () => resolve(Buffer.concat(chunks)));
+    });
+  }
+  let upstream;
+  try {
+    upstream = await fetch(target, { method: req.method, headers, body, redirect: "manual" });
+  } catch (e) {
+    res.writeHead(502, { "content-type": "text/html" });
+    console.error("proxy fetch failed", target.toString(), e.cause?.message || e.message);
+    res.end(`<h2>Proxy error</h2><p>${e.cause?.message || e.message}</p><p>Stream mode diye try koro.</p>`);
+    return true;
+  }
+  for (const sc of upstream.headers.getSetCookie ? upstream.headers.getSetCookie() : []) {
+    jarStoreSetCookie(jar, sc, target);
+  }
+  const outHeaders = {};
+  upstream.headers.forEach((v, k) => {
+    if (["set-cookie", "content-security-policy", "content-security-policy-report-only", "x-frame-options", "content-encoding", "transfer-encoding", "content-length", "connection"].includes(k)) return;
+    outHeaders[k] = v;
+  });
+  if (outHeaders.location) outHeaders.location = rewriteProxyUrl(outHeaders.location, app, targetHost);
+  const ctype = upstream.headers.get("content-type") || "";
+  const isText = /text\/html|text\/css|javascript|application\/json/.test(ctype);
+  if (isText) {
+    let text = await upstream.text();
+    if (ctype.includes("text/html")) {
+      text = text.replace(/(href|src|action)=("|')(\/[^"']*)\2/g, (all, attr, q, val) => `${attr}=${q}${rewriteProxyUrl(val, app, targetHost)}${q}`);
+      text = text.replace(/(href|src|action)=("|')(https?:\/\/[^"']+)\2/g, (all, attr, q, val) => `${attr}=${q}${rewriteProxyUrl(val, app, targetHost)}${q}`);
+      const script = proxyInjectScript(app, jar, targetHost);
+      text = text.includes("</head>") ? text.replace("</head>", script + "</head>") : script + text;
+    } else if (ctype.includes("text/css")) {
+      text = text.replace(/url\((\/[^)]+)\)/g, (all, val) => `url(${rewriteProxyUrl(val.replace(/["']/g, ""), app, targetHost)})`);
+    }
+    const buf = Buffer.from(text);
+    outHeaders["content-length"] = buf.length;
+    res.writeHead(upstream.status, outHeaders);
+    res.end(req.method === "HEAD" ? undefined : buf);
+  } else {
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    outHeaders["content-length"] = buf.length;
+    res.writeHead(upstream.status, outHeaders);
+    res.end(req.method === "HEAD" ? undefined : buf);
+  }
+  return true;
+}
+
 // ---------- demo target site (proves the flow without any real account) ----------
 function demoPage(title, inner) {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -393,6 +586,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
   const p = url.pathname;
   try {
+    if (p.startsWith("/proxy/")) { if (await handleProxy(req, res, url)) return; }
     if (ENABLE_DEMO && p.startsWith("/demo")) return handleDemo(req, res, url);
 
     if (p === "/api/health") return sendJson(res, 200, { ok: true, liveSessions: liveSessions.size, maxSessions: MAX_SESSIONS });
@@ -632,7 +826,7 @@ function sessionCookie(token) {
 }
 
 // ---------- WebSocket: screencast + input ----------
-const wss = new WebSocketServer({ server, path: "/ws" });
+const wss = new WebSocketServer({ noServer: true });
 wss.on("connection", async (ws, req) => {
   const auth = authFromReq(req);
   const url = new URL(req.url, "http://x");
@@ -690,6 +884,51 @@ wss.on("connection", async (ws, req) => {
     } catch { /* page may have navigated/closed */ }
   });
   ws.on("close", () => session.clients.delete(ws));
+});
+
+// Upgrade dispatch: /ws = screencast, /proxy/... = proxied target WebSocket.
+server.on("upgrade", (req, socket, head) => {
+  const url = new URL(req.url, "http://x");
+  if (url.pathname === "/ws") {
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+    return;
+  }
+  const m = url.pathname.match(/^\/proxy\/([^/]+)(\/.*)?$/);
+  if (!m) { socket.destroy(); return; }
+  const auth = authFromReq(req);
+  const app = db.apps.find((a) => a.id === m[1]);
+  if (!auth || !app || !app.sessionEnc) { socket.destroy(); return; }
+  if (auth.role !== "admin") {
+    const u = db.users.find((x) => x.id === auth.userId);
+    if (!(u?.appIds || []).includes(app.id)) { socket.destroy(); return; }
+  }
+  let rest = m[2] || "/";
+  let targetHost = new URL(app.url).hostname;
+  const hostMatch = rest.match(/^\/@([^/]+)(\/.*)?$/);
+  if (hostMatch) { targetHost = hostMatch[1]; rest = hostMatch[2] || "/"; }
+  if (!hostAllowed(app, targetHost)) { socket.destroy(); return; }
+  const appUrl = new URL(app.url);
+  const targetOrigin = `${appUrl.protocol}//${targetHost === appUrl.hostname ? appUrl.host : targetHost}`;
+  const target = new URL(rest + url.search, targetOrigin);
+  target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
+  const jar = proxyJar(app, auth.username);
+  const { WebSocket: WsClient } = require("ws");
+  const upstream = new WsClient(target.toString(), {
+    headers: { cookie: jarCookieHeader(jar, new URL(rest, targetOrigin)), origin: targetOrigin },
+  });
+  const proxyWss = new WebSocketServer({ noServer: true });
+  proxyWss.handleUpgrade(req, socket, head, (client) => {
+    const queue = [];
+    client.on("message", (data, isBinary) => {
+      if (upstream.readyState === 1) upstream.send(data, { binary: isBinary });
+      else queue.push([data, isBinary]);
+    });
+    upstream.on("open", () => { for (const [d, b] of queue) upstream.send(d, { binary: b }); });
+    upstream.on("message", (data, isBinary) => { if (client.readyState === 1) client.send(data, { binary: isBinary }); });
+    upstream.on("close", () => { try { client.close(); } catch { /* ignore */ } });
+    upstream.on("error", () => { try { client.close(); } catch { /* ignore */ } });
+    client.on("close", () => { try { upstream.close(); } catch { /* ignore */ } });
+  });
 });
 
 server.listen(PORT, HOST, () => {
