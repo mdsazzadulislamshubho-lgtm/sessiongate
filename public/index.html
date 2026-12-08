@@ -164,7 +164,7 @@ function renderApps(isAdmin){
       <span class="badge ${a.connected?'on':'off'}">${a.connected ? '● Connected — logged-in session ready' : '○ Not connected'}</span>
       ${a.connected && isAdmin ? `<div class="muted" style="font-size:12px">${a.cookieCount} cookies · saved ${a.connectedAt?new Date(a.connectedAt).toLocaleString():''}</div>` : ''}
       <div class="row" style="margin-top:12px">
-        <button ${a.connected?'':'disabled style="opacity:.45"'} onclick="window.open('/proxy/${a.id}/','_blank')">⚡ Proxy Open (smooth)</button>
+        <button ${(a.connected||isAdmin)?'':'disabled style="opacity:.45"'} onclick="window.open('/proxy/${a.id}/','_blank')">⚡ ${a.connected?'Proxy Open (smooth)':'Proxy diye Login + Save'}</button>
         <button class="ghost" ${a.connected?'':'disabled style="opacity:.45"'} onclick="openApp('${a.id}','user')">▶ Stream Open</button>
         ${isAdmin ? `
           <button class="teal small" onclick="openApp('${a.id}','connect')">🔐 Connect / Login</button>
