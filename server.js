@@ -432,7 +432,7 @@ var btn=document.createElement("button");btn.textContent="💾 Save Session";
 btn.style.cssText="background:#00c2a8;color:#04231d;border:0;border-radius:9px;padding:9px 14px;font-weight:800;cursor:pointer";
 btn.onclick=function(){btn.textContent="Saving...";
 var ls=[];try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);ls.push({name:k,value:localStorage.getItem(k)})}}catch(e){}
-fetch("/api/admin/apps/${app.id}/save-proxy",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({origin:location.origin,localStorage:ls})})
+fetch(location.origin+"/api/admin/apps/${app.id}/save-proxy",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({origin:location.origin,localStorage:ls})})
 .then(function(r){return r.json()}).then(function(d){btn.textContent=d.ok?"✅ Saved! Ekhon Proxy Open cholbe":"⚠️ "+(d.error||"fail")})
 .catch(function(e){btn.textContent="⚠️ "+e.message});};
 bar.appendChild(btn);document.body.appendChild(bar);});</script>`;
@@ -442,7 +442,7 @@ var PREFIX=${JSON.stringify(prefix)},APPID=${JSON.stringify(app.id)};
 try{var seed=${JSON.stringify(seed)};var flag="sg-seeded-"+APPID;
 if(seed.length&&!sessionStorage.getItem(flag)){seed.forEach(function(i){try{localStorage.setItem(i.name,i.value)}catch(e){}});sessionStorage.setItem(flag,"1");}}catch(e){}
 function rw(u){try{if(typeof u!=="string")return u;
-if(u.startsWith("/")&&!u.startsWith("//")&&!u.startsWith("/proxy/"))return PREFIX+u;
+if(u.startsWith("/api/"))return u;if(u.startsWith("/")&&!u.startsWith("//")&&!u.startsWith("/proxy/"))return PREFIX+u;
 var x=new URL(u,location.href);
 if((x.protocol==="http:"||x.protocol==="https:")&&x.host!==location.host){/* absolute target URL: leave, server rewrites known hosts in HTML */}
 return u;}catch(e){return u}}
@@ -470,8 +470,9 @@ async function handleProxy(req, res, url) {
   }
   if (!app.sessionEnc && auth.role !== "admin") { res.writeHead(409, { "content-type": "text/html" }); res.end("<h2>Age admin Connect kore session save korbe, tarpor proxy cholbe.</h2>"); return true; }
   let rest = m[2] || "/";
-  if (rest === "/") {
-    // Land on the app's own start path.
+  if (rest === "/" && !app.sessionEnc) {
+    // Before connection, land on the app's login/start path. Once connected,
+    // "/" is the real dashboard and must be served as-is.
     const start = new URL(app.url);
     if (start.pathname !== "/") {
       res.writeHead(302, { location: `/proxy/${app.id}${start.pathname}${start.search}` });
@@ -956,7 +957,8 @@ server.on("upgrade", (req, socket, head) => {
   target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
   const jar = proxyJar(app, auth.username);
   const { WebSocket: WsClient } = require("ws");
-  const upstream = new WsClient(target.toString(), {
+  const protocols = (req.headers["sec-websocket-protocol"] || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const upstream = new WsClient(target.toString(), protocols.length ? protocols : undefined, {
     headers: { cookie: jarCookieHeader(jar, new URL(rest, targetOrigin)), origin: targetOrigin },
   });
   const proxyWss = new WebSocketServer({ noServer: true });
