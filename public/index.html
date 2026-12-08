@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SessionGate — Extension ছাড়াই Logged-in Access</title>
+<style>
+  :root{--bg:#0b0e1a;--panel:#141a30;--panel2:#1a2140;--line:#26305c;--text:#eef1ff;--muted:#9aa7d0;--accent:#7c5cff;--accent2:#00c2a8;--danger:#ff5c7a;--ok:#2ee6a8}
+  *{box-sizing:border-box} body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:radial-gradient(1000px 500px at 80% -10%,#2a1e63 0,transparent 60%),radial-gradient(800px 400px at 0 110%,#063b36 0,transparent 55%),var(--bg);color:var(--text);min-height:100vh}
+  a{color:#b7a6ff} button{cursor:pointer;border:0;border-radius:12px;padding:11px 18px;font-weight:700;font-size:15px;background:var(--accent);color:#fff;transition:.15s}
+  button:hover{filter:brightness(1.15)} button.ghost{background:transparent;border:1px solid var(--line);color:var(--text)}
+  button.small{padding:7px 12px;font-size:13px;border-radius:9px} button.danger{background:var(--danger)} button.teal{background:var(--accent2);color:#04231d}
+  input,textarea,select{width:100%;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:#0e1330;color:var(--text);font-size:15px;margin:6px 0 12px}
+  textarea{min-height:110px;font-family:ui-monospace,monospace;font-size:12px}
+  label{font-size:13px;color:var(--muted);font-weight:600}
+  .wrap{max-width:1060px;margin:0 auto;padding:24px 18px 60px}
+  header{display:flex;align-items:center;justify-content:space-between;padding:6px 0 20px}
+  .logo{font-size:24px;font-weight:900;letter-spacing:-.5px}.logo span{color:var(--accent2)}
+  .card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:20px;padding:26px;box-shadow:0 20px 50px rgba(0,0,0,.35)}
+  .auth{max-width:420px;margin:7vh auto 0}
+  .auth h1{margin:0 0 6px;font-size:28px}.sub{color:var(--muted);line-height:1.55}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px;margin-top:18px}
+  .app{border:1px solid var(--line);border-radius:18px;padding:20px;background:var(--panel)}
+  .app .icon{width:52px;height:52px;border-radius:15px;display:grid;place-items:center;font-size:24px;font-weight:900;color:#fff;margin-bottom:12px}
+  .app h3{margin:0 0 4px}.app .url{color:var(--muted);font-size:13px;word-break:break-all}
+  .badge{display:inline-block;padding:3px 10px;border-radius:99px;font-size:12px;font-weight:800;margin:10px 0}
+  .badge.on{background:rgba(46,230,168,.15);color:var(--ok)} .badge.off{background:rgba(255,92,122,.15);color:var(--danger)}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .tabs{display:flex;gap:8px;margin:18px 0;flex-wrap:wrap}
+  .tabs button{background:transparent;border:1px solid var(--line);color:var(--muted)}
+  .tabs button.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+  table{width:100%;border-collapse:collapse;font-size:14px} td,th{padding:10px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+  .muted{color:var(--muted)} .err{background:rgba(255,92,122,.14);border:1px solid var(--danger);color:#ffd7de;padding:12px 14px;border-radius:12px;margin:12px 0;display:none}
+  .okmsg{background:rgba(46,230,168,.12);border:1px solid var(--ok);color:#c9ffe9;padding:12px 14px;border-radius:12px;margin:12px 0;display:none}
+  .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-top:18px}
+  .step{background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:16px;padding:16px}.step b{color:var(--accent2)}
+  /* viewer */
+  #viewer{position:fixed;inset:0;background:#05070f;display:none;flex-direction:column;z-index:50}
+  #viewerBar{display:flex;gap:8px;align-items:center;padding:10px 12px;background:#10162e;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  #viewerBar .urlbox{flex:1;min-width:180px;background:#0b0f24;border:1px solid var(--line);border-radius:10px;padding:9px 12px;color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #screenWrap{flex:1;display:grid;place-items:center;overflow:hidden;background:#000}
+  #screen{max-width:100%;max-height:100%;aspect-ratio:1280/800;background:#111;touch-action:none;user-select:none;-webkit-user-select:none}
+  #toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#1c2450;border:1px solid var(--line);padding:12px 20px;border-radius:14px;display:none;z-index:99;box-shadow:0 12px 40px rgba(0,0,0,.5)}
+  .checkrow{display:flex;gap:8px;align-items:center;margin:6px 0}.checkrow input{width:auto;margin:0}
+  dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:20px;max-width:560px;width:92vw;padding:26px}
+  dialog::backdrop{background:rgba(0,0,0,.7)}
+  @media(max-width:640px){.card{padding:18px}}
+</style>
+</head>
+<body>
+<div class="wrap" id="appRoot"></div>
+
+<div id="viewer">
+  <div id="viewerBar">
+    <button class="ghost small" onclick="nav('back')">←</button>
+    <button class="ghost small" onclick="nav('forward')">→</button>
+    <button class="ghost small" onclick="nav('reload')">⟳</button>
+    <button class="ghost small" onclick="nav('home')">⌂ Home</button>
+    <div class="urlbox" id="viewerUrl">loading…</div>
+    <button class="teal small" id="saveBtn" style="display:none" onclick="saveSession()">💾 Login hoyeche — Session Save koro</button>
+    <button class="ghost small" onclick="toggleKeyboard()">⌨ Keyboard</button>
+    <button class="danger small" onclick="closeViewer()">✕ Close</button>
+  </div>
+  <div id="screenWrap"><img id="screen" alt="cloud browser" draggable="false"></div>
+  <input id="kbInput" placeholder="Ekhanе type kore Enter dao (mobile keyboard er jonno)" style="display:none;margin:0;border-radius:0">
+</div>
+<div id="toast"></div>
+
+<dialog id="modal"></dialog>
+
+<script>
+const root = document.getElementById('appRoot');
+let me = null, apps = [], tab = 'apps';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function toast(msg){ const t=document.getElementById('toast'); t.textContent=msg; t.style.display='block'; setTimeout(()=>t.style.display='none',4200); }
+async function api(path, opts={}){
+  const r = await fetch(path, {headers:{'content-type':'application/json'}, ...opts});
+  const data = await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(data.error || ('Error '+r.status));
+  return data;
+}
+const post = (path, body) => api(path, {method:'POST', body: JSON.stringify(body||{})});
+
+async function boot(){
+  const d = await api('/api/me');
+  me = d.user;
+  if(d.setupNeeded) return renderAuth(true);
+  if(!me) return renderAuth(false);
+  await loadApps();
+  renderHome();
+}
+function renderAuth(setup){
+  root.innerHTML = `<div class="auth card">
+    <div class="logo">Session<span>Gate</span></div>
+    <h1>${setup ? 'Admin account banao' : 'Login koro'}</h1>
+    <p class="sub">${setup
+      ? 'Prothombar setup: admin username/password dao. Erpor tumi website add kore ekbar login kore session save korba, ar user der account baniye diba.'
+      : 'Extension lagbe na. Login korlei tomar app gula logged-in obosthay khulbe.'}</p>
+    <div class="err" id="err"></div>
+    <label>Username</label><input id="u" autocomplete="username">
+    <label>Password</label><input id="p" type="password" autocomplete="${setup?'new-password':'current-password'}">
+    <button style="width:100%" onclick="doAuth(${setup})">${setup ? 'Admin banao →' : 'Login →'}</button>
+    <div class="steps">
+      <div class="step"><b>1.</b> Admin ekbar login kore</div>
+      <div class="step"><b>2.</b> Session server-e encrypted save hoy</div>
+      <div class="step"><b>3.</b> User click korlei logged-in site khule</div>
+    </div></div>`;
+  document.getElementById('p').addEventListener('keydown', e=>{ if(e.key==='Enter') doAuth(setup); });
+}
+async function doAuth(setup){
+  const err=document.getElementById('err'); err.style.display='none';
+  try{
+    await post(setup?'/api/setup':'/api/login', {username:document.getElementById('u').value, password:document.getElementById('p').value});
+    boot();
+  }catch(e){ err.textContent=e.message; err.style.display='block'; }
+}
+async function loadApps(){ apps = (await api('/api/apps')).apps; }
+
+function renderHome(){
+  const isAdmin = me.role==='admin';
+  root.innerHTML = `
+  <header>
+    <div class="logo">Session<span>Gate</span></div>
+    <div class="row"><span class="muted">${esc(me.username)} (${me.role})</span>
+    <button class="ghost small" onclick="logout()">Logout</button></div>
+  </header>
+  <h1 style="margin:0 0 6px">${isAdmin ? 'Admin Dashboard' : 'Tomar App Gula'}</h1>
+  <p class="sub">${isAdmin
+    ? 'Website add koro → ekbar login kore session save koro (ba cookie import koro) → user account baniye access dao. User ra extension charai, password/cookie na dekhei logged-in site use korbe.'
+    : 'Jekono app-e click koro — সরাসরি logged-in obosthay khulbe. Kono extension, password ba cookie lagbe na.'}</p>
+  ${isAdmin ? `<div class="tabs">
+    <button class="${tab==='apps'?'active':''}" onclick="setTab('apps')">🌐 Apps / Websites</button>
+    <button class="${tab==='users'?'active':''}" onclick="setTab('users')">👥 Users</button>
+    <button class="${tab==='live'?'active':''}" onclick="setTab('live')">🟢 Live Sessions</button>
+    <button class="${tab==='logs'?'active':''}" onclick="setTab('logs')">📜 Logs</button>
+  </div>` : ''}
+  <div id="tabBody"></div>`;
+  if(tab==='apps' || !isAdmin) renderApps(isAdmin);
+  else if(tab==='users') renderUsers();
+  else if(tab==='live') renderLive();
+  else renderLogs();
+}
+function setTab(t){ tab=t; renderHome(); }
+async function logout(){ await post('/api/logout'); location.reload(); }
+
+function renderApps(isAdmin){
+  const body=document.getElementById('tabBody');
+  body.innerHTML = `
+  ${isAdmin ? `<div class="card" style="margin-top:6px">
+    <h3 style="margin-top:0">➕ Notun website add koro</h3>
+    <div class="row" style="align-items:flex-end">
+      <div style="flex:1;min-width:180px"><label>Naam</label><input id="appName" placeholder="jemon: My Course Site"></div>
+      <div style="flex:2;min-width:240px"><label>Website URL (login er por jekhane jay)</label><input id="appUrl" placeholder="https://example.com/dashboard"></div>
+      <div style="flex:1;min-width:180px"><label>Extra allowed domain (optional)</label><input id="appDomains" placeholder="accounts.example.com"></div>
+      <button onclick="addApp()">Add koro</button>
+    </div>
+    <p class="muted" style="margin:0;font-size:13px">Add korar por <b>Connect</b> chap diye oi site-e ekbar nije login kore <b>Session Save</b> koro — bass, erpor sob user oi logged-in session pabe. Chaile cookie JSON import-o korte paro.</p>
+  </div>` : ''}
+  <div class="grid">
+    ${apps.map(a=>`<div class="app">
+      <div class="icon" style="background:${esc(a.color)}">${esc(a.name.trim()[0]||'?').toUpperCase()}</div>
+      <h3>${esc(a.name)}</h3>
+      <div class="url">${esc(a.url)}</div>
+      <span class="badge ${a.connected?'on':'off'}">${a.connected ? '● Connected — logged-in session ready' : '○ Not connected'}</span>
+      ${a.connected && isAdmin ? `<div class="muted" style="font-size:12px">${a.cookieCount} cookies · saved ${a.connectedAt?new Date(a.connectedAt).toLocaleString():''}</div>` : ''}
+      <div class="row" style="margin-top:12px">
+        <button ${a.connected?'':'disabled style="opacity:.45"'} onclick="openApp('${a.id}','user')">▶ Open koro</button>
+        ${isAdmin ? `
+          <button class="teal small" onclick="openApp('${a.id}','connect')">🔐 Connect / Login</button>
+          <button class="ghost small" onclick="importCookies('${a.id}')">🍪 Cookie import</button>
+          <button class="ghost small" onclick="testApp('${a.id}')">Test</button>
+          <button class="ghost small" onclick="editApp('${a.id}')">Edit</button>
+          <button class="danger small" onclick="deleteApp('${a.id}')">Delete</button>` : ''}
+      </div>
+      ${a.demo && isAdmin ? `<p class="muted" style="font-size:13px">Test korar jonno: Connect chap dao → demo / demo123 diye login → Session Save. Erpor Open korlei direct dashboard.</p>` : ''}
+    </div>`).join('') || '<p class="muted">Kono app nai ekhono.</p>'}
+  </div>`;
+}
+async function addApp(){
+  try{
+    await post('/api/admin/apps', {name:val('appName'), url:val('appUrl'), allowedDomains:val('appDomains')});
+    toast('App add hoyeche ✅ Ekhon Connect kore login koro');
+    await loadApps(); renderHome();
+  }catch(e){ toast(e.message); }
+}
+const val = id => document.getElementById(id).value.trim();
+async function deleteApp(id){
+  if(!confirm('App ta delete korba? Saved session-o chole jabe.')) return;
+  await api('/api/admin/apps/'+id, {method:'DELETE'});
+  await loadApps(); renderHome(); toast('Delete hoyeche');
+}
+function editApp(id){
+  const a=apps.find(x=>x.id===id);
+  showModal(`<h3 style="margin-top:0">Edit: ${esc(a.name)}</h3>
+    <label>Naam</label><input id="eName" value="${esc(a.name)}">
+    <label>URL</label><input id="eUrl" value="${esc(a.url)}">
+    <label>Extra allowed domains (comma diye)</label><input id="eDomains" value="${esc(a.allowedDomains)}">
+    <div class="row"><button onclick="saveEdit('${id}')">Save</button>
+    <button class="danger" onclick="disconnectApp('${id}')">Session disconnect</button>
+    <button class="ghost" onclick="closeModal()">Cancel</button></div>`);
+}
+async function saveEdit(id){
+  try{
+    await api('/api/admin/apps/'+id, {method:'PUT', body:JSON.stringify({name:val('eName'), url:val('eUrl'), allowedDomains:val('eDomains')})});
+    closeModal(); await loadApps(); renderHome(); toast('Save hoyeche ✅');
+  }catch(e){ toast(e.message); }
+}
+async function disconnectApp(id){
+  await api('/api/admin/apps/'+id, {method:'PUT', body:JSON.stringify({disconnect:true})});
+  closeModal(); await loadApps(); renderHome(); toast('Session disconnect hoyeche');
+}
+function importCookies(id){
+  const a=apps.find(x=>x.id===id);
+  showModal(`<h3 style="margin-top:0">🍪 Cookie import — ${esc(a.name)}</h3>
+    <p class="sub">Cookie-Editor / EditThisCookie theke export kora JSON, Playwright storageState JSON, ba raw cookie header (<code>a=b; c=d</code>) paste koro. Cookie server-e encrypted save hobe, user kokhono dekhbe na.</p>
+    <textarea id="cookieText" placeholder='[{"name":"session","value":"...","domain":".example.com","path":"/"}]'></textarea>
+    <div class="row"><button onclick="doImport('${id}')">Import koro</button>
+    <button class="ghost" onclick="closeModal()">Cancel</button></div>`);
+}
+async function doImport(id){
+  try{
+    const d=await post(`/api/admin/apps/${id}/import-cookies`, {text:document.getElementById('cookieText').value});
+    closeModal(); await loadApps(); renderHome();
+    toast(`✅ ${d.cookieCount} ta cookie import hoyeche. Ekhon Test kore dekho logged-in ache kina.`);
+  }catch(e){ toast(e.message); }
+}
+async function testApp(id){
+  toast('Test cholche…');
+  try{
+    const d=await post(`/api/admin/apps/${id}/test`);
+    toast(d.looksLoggedOut
+      ? `⚠️ Login page-e geche (${d.finalUrl}) — session expire hote pare, abar Connect koro`
+      : `✅ Logged-in ache! ${d.title||''} — ${d.finalUrl}`);
+  }catch(e){ toast(e.message); }
+}
+
+async function renderUsers(){
+  const body=document.getElementById('tabBody');
+  const {users}=await api('/api/admin/users');
+  body.innerHTML=`
+  <div class="card">
+    <h3 style="margin-top:0">➕ Notun user banao</h3>
+    <div class="row" style="align-items:flex-end">
+      <div style="flex:1;min-width:160px"><label>Username</label><input id="nuName"></div>
+      <div style="flex:1;min-width:160px"><label>Password</label><input id="nuPass"></div>
+      <div style="width:130px"><label>Meyad (din, 0=unlimited)</label><input id="nuDays" type="number" value="30"></div>
+      <button onclick="addUser()">User banao</button>
+    </div>
+    <label>Kon app gula access pabe:</label>
+    ${apps.map(a=>`<div class="checkrow"><input type="checkbox" class="nuApp" value="${a.id}" checked> ${esc(a.name)}</div>`).join('')}
+  </div>
+  <div class="card" style="margin-top:16px;overflow-x:auto">
+    <table><tr><th>User</th><th>Access</th><th>Meyad</th><th>Status</th><th>Action</th></tr>
+    ${users.map(u=>`<tr>
+      <td><b>${esc(u.username)}</b></td>
+      <td>${u.appIds.map(id=>esc(apps.find(a=>a.id===id)?.name||'?')).join(', ')||'<span class="muted">none</span>'}</td>
+      <td>${u.expiresAt?new Date(u.expiresAt).toLocaleDateString():'Unlimited'}</td>
+      <td>${u.active?'<span style="color:var(--ok)">Active</span>':'<span style="color:var(--danger)">Off</span>'}</td>
+      <td><div class="row">
+        <button class="ghost small" onclick="toggleUser('${u.id}',${!u.active})">${u.active?'Off koro':'On koro'}</button>
+        <button class="ghost small" onclick="resetPass('${u.id}')">Password reset</button>
+        <button class="danger small" onclick="deleteUser('${u.id}')">Delete</button>
+      </div></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Kono user nai</td></tr>'}
+    </table>
+  </div>`;
+}
+async function addUser(){
+  try{
+    await post('/api/admin/users', {
+      username:val('nuName'), password:document.getElementById('nuPass').value,
+      days:Number(document.getElementById('nuDays').value||0),
+      appIds:[...document.querySelectorAll('.nuApp:checked')].map(x=>x.value),
+    });
+    toast('User banano hoyeche ✅ Username/password ta take diye dao');
+    renderUsers();
+  }catch(e){ toast(e.message); }
+}
+async function toggleUser(id, active){
+  await api('/api/admin/users/'+id, {method:'PUT', body:JSON.stringify({active})});
+  renderUsers();
+}
+async function resetPass(id){
+  const pw=prompt('Notun password dao (kompokkhe 6 character):');
+  if(!pw) return;
+  try{ await api('/api/admin/users/'+id, {method:'PUT', body:JSON.stringify({password:pw})}); toast('Password reset hoyeche ✅'); }
+  catch(e){ toast(e.message); }
+}
+async function deleteUser(id){
+  if(!confirm('User delete korba?')) return;
+  await api('/api/admin/users/'+id, {method:'DELETE'});
+  renderUsers();
+}
+async function renderLive(){
+  const {live}=await api('/api/admin/live');
+  document.getElementById('tabBody').innerHTML=`<div class="card">
+    <h3 style="margin-top:0">🟢 Ekhon ke ke use korche (${live.length})</h3>
+    ${live.map(s=>`<p><b>${esc(s.username)}</b> → ${esc(s.appName)} <span class="muted">(${s.mode}, ${new Date(s.since).toLocaleTimeString()} theke)</span></p>`).join('')||'<p class="muted">Keu nai ekhon</p>'}
+    <button class="ghost small" onclick="renderLive()">Refresh</button></div>`;
+}
+async function renderLogs(){
+  const {logs}=await api('/api/admin/logs');
+  document.getElementById('tabBody').innerHTML=`<div class="card" style="overflow-x:auto">
+    <table><tr><th>Somoy</th><th>Type</th><th>Details</th></tr>
+    ${logs.map(l=>`<tr><td class="muted">${new Date(l.at).toLocaleString()}</td><td>${esc(l.type)}</td><td>${esc(l.detail)}</td></tr>`).join('')}
+    </table></div>`;
+}
+function showModal(html){ const m=document.getElementById('modal'); m.innerHTML=html; m.showModal(); }
+function closeModal(){ document.getElementById('modal').close(); }
+
+// ---------- streamed browser viewer ----------
+let ws=null, currentSession=null, currentMode='user';
+async function openApp(id, mode){
+  toast(mode==='connect' ? 'Connect browser khulche — login koro, tarpor Session Save chap dao' : 'Logged-in site khulche…');
+  try{
+    const d=await post(`/api/apps/${id}/open`, {mode});
+    currentSession=d.sessionId; currentMode=mode;
+    document.getElementById('viewer').style.display='flex';
+    document.getElementById('saveBtn').style.display = mode==='connect' ? '' : 'none';
+    document.getElementById('viewerUrl').textContent=d.url||'loading…';
+    const proto=location.protocol==='https:'?'wss':'ws';
+    ws=new WebSocket(`${proto}://${location.host}/ws?session=${d.sessionId}`);
+    ws.onmessage=(ev)=>{
+      const m=JSON.parse(ev.data);
+      if(m.type==='frame') document.getElementById('screen').src='data:image/jpeg;base64,'+m.data;
+      if(m.type==='url') document.getElementById('viewerUrl').textContent=m.url;
+      if(m.type==='blocked') toast('⛔ Ei domain-e jawa allowed na: '+m.url);
+      if(m.type==='error') toast(m.message);
+    };
+    ws.onclose=()=>{ if(currentSession) toast('Session bondho hoyeche'); };
+  }catch(e){ toast(e.message); }
+}
+function send(obj){ if(ws && ws.readyState===1) ws.send(JSON.stringify(obj)); }
+function nav(action){ send({type:'navigate', action}); }
+async function saveSession(){
+  try{
+    const d=await post(`/api/sessions/${currentSession}/save`);
+    toast(`✅ Master session save hoyeche (${d.cookieCount} cookies). Ekhon sob user logged-in site pabe!`);
+    currentSession=null;
+    document.getElementById('viewer').style.display='none';
+    if(ws) ws.close();
+    await loadApps(); renderHome();
+  }catch(e){ toast(e.message); }
+}
+async function closeViewer(){
+  if(currentSession) await post(`/api/sessions/${currentSession}/close`).catch(()=>{});
+  currentSession=null;
+  if(ws) ws.close();
+  document.getElementById('viewer').style.display='none';
+}
+function toggleKeyboard(){
+  const i=document.getElementById('kbInput');
+  i.style.display=i.style.display==='none'?'block':'none';
+  if(i.style.display==='block') i.focus();
+}
+const screen=document.getElementById('screen');
+function pos(e){
+  const r=screen.getBoundingClientRect();
+  const cx=e.touches?e.touches[0].clientX:e.clientX;
+  const cy=e.touches?e.touches[0].clientY:e.clientY;
+  return {x:(cx-r.left)/r.width, y:(cy-r.top)/r.height};
+}
+let mouseDown=false, lastMove=0;
+screen.addEventListener('mousemove', e=>{
+  const now=Date.now(); if(now-lastMove<40) return; lastMove=now;
+  send({type:'mouse', event:'move', ...pos(e)});
+});
+screen.addEventListener('mousedown', e=>{ mouseDown=true; send({type:'mouse', event:'down', ...pos(e)}); });
+window.addEventListener('mouseup', e=>{ if(mouseDown){ mouseDown=false; send({type:'mouse', event:'up', ...pos(e)}); } });
+screen.addEventListener('wheel', e=>{ e.preventDefault(); send({type:'wheel', deltaX:e.deltaX, deltaY:e.deltaY}); }, {passive:false});
+screen.addEventListener('touchstart', e=>{ send({type:'mouse', event:'down', ...pos(e)}); }, {passive:true});
+screen.addEventListener('touchmove', e=>{ send({type:'mouse', event:'move', ...pos(e)}); }, {passive:true});
+screen.addEventListener('touchend', e=>{ send({type:'mouse', event:'up', x:0.5, y:0.5}); });
+document.addEventListener('paste', e=>{
+  if(!currentSession) return;
+  const text=e.clipboardData.getData('text');
+  if(text) send({type:'type', text});
+});
+document.addEventListener('keydown', e=>{
+  if(!currentSession) return;
+  if(document.getElementById('kbInput')===document.activeElement) return;
+  if(e.key.length===1 && !e.ctrlKey && !e.metaKey){ send({type:'type', text:e.key}); }
+  else if(['Enter','Backspace','Tab','Escape','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Delete','Home','End','PageUp','PageDown'].includes(e.key)){
+    e.preventDefault(); send({type:'key', key:e.key});
+  }
+});
+document.getElementById('kbInput').addEventListener('keydown', e=>{
+  if(e.key==='Enter'){
+    send({type:'type', text:e.target.value});
+    send({type:'key', key:'Enter'});
+    e.target.value='';
+  }
+});
+boot();
+</script>
+</body>
+</html>
