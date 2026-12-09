@@ -238,7 +238,7 @@ async function getBrowser() {
   if (!browser || !browser.isConnected()) {
     browser = await chromium.launch({
       executablePath: findChromium(),
-      args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled"],
+      args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--enable-webgl", "--ignore-gpu-blocklist", "--autoplay-policy=no-user-gesture-required"],
     });
   }
   return browser;
@@ -331,7 +331,7 @@ function sendJson(res, code, obj, extraHeaders = {}) {
 function readBody(req) {
   return new Promise((resolve) => {
     let body = "";
-    req.on("data", (c) => { body += c; if (body.length > 2_000_000) req.destroy(); });
+    req.on("data", (c) => { body += c; if (body.length > 16_000_000) req.destroy(); });
     req.on("end", () => {
       try { resolve(body ? JSON.parse(body) : {}); } catch { resolve({}); }
     });
@@ -778,8 +778,10 @@ const server = http.createServer(async (req, res) => {
         if (holder.credits < cost) return sendJson(res, 402, { error: "Credits nai", credits: holder.credits });
         holder.credits -= cost; saveDb();
         const job = { id: "job-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
-          username: auth.username, prompt, mode, count, model: b.model || "", aspect: b.aspect || "",
+          username: auth.username, prompt, mode, count,
+          model: mode === "video" ? "Veo 3.1 - Lite [Lower Priority]" : (b.model || ""), aspect: b.aspect || "",
           duration: b.duration || null, resolution: b.resolution || null, cost,
+          refs: Array.isArray(b.refs) ? b.refs.filter((r) => typeof r === "string" && r.startsWith("data:image")).slice(0, 5) : [],
           status: "queued", results: [], createdAt: new Date().toISOString() };
         studioJobs.set(job.id, job);
         const position = [...studioJobs.values()].filter((j) => j.status === "queued" || j.status === "running").length;
