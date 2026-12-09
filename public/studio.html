@@ -958,15 +958,11 @@
 
               <div class="relative">
                 <button id="btn-video-model" type="button" class="w-full h-[38px] px-3.5 rounded-[12px] bg-[#282828] hover:bg-[#323232] flex items-center justify-between text-[13px] font-medium text-white transition cursor-pointer">
-                  <span id="video-model-label" class="truncate">Omni 1.2 Flash</span>
+                  <span id="video-model-label" class="truncate">Veo 3.1 - Lite [Lower Priority]</span>
                   <svg class="w-3.5 h-3.5 fill-current text-neutral-300 shrink-0" viewBox="0 0 20 20"><path d="M5.5 7.5l4.5 4.5 4.5-4.5h-9z"/></svg>
                 </button>
                 <div id="video-model-menu" class="hidden absolute left-0 right-0 mt-1 rounded-xl bg-[#222222] border border-[#383838] shadow-2xl py-1 z-50">
-                  <button type="button" data-video-model="Omni 1.2 Flash" class="w-full text-left px-3.5 py-2 text-[12.5px] text-white hover:bg-white/10 transition cursor-pointer">Omni 1.2 Flash</button>
-                  <button type="button" data-video-model="Omni 1.2 Pro" class="w-full text-left px-3.5 py-2 text-[12.5px] text-neutral-300 hover:bg-white/10 transition cursor-pointer">Omni 1.2 Pro</button>
                   <button type="button" data-video-model="Veo 3.1 - Lite [Lower Priority]" class="w-full text-left px-3.5 py-2 text-[12.5px] text-neutral-300 hover:bg-white/10 transition cursor-pointer">Veo 3.1 - Lite [Lower Priority]</button>
-                  <button type="button" data-video-model="Veo 3.1 - Fast" class="w-full text-left px-3.5 py-2 text-[12.5px] text-neutral-300 hover:bg-white/10 transition cursor-pointer">Veo 3.1 - Fast</button>
-                  <button type="button" data-video-model="Veo 3.1 - Quality" class="w-full text-left px-3.5 py-2 text-[12.5px] text-neutral-300 hover:bg-white/10 transition cursor-pointer">Veo 3.1 - Quality</button>
                 </div>
               </div>
 
@@ -1290,7 +1286,7 @@
           mode: 'video',
           videoSubmode: 'ingredients',
           videoAspect: '9:16',
-          videoModel: 'Omni 1.2 Flash',
+          videoModel: 'Veo 3.1 - Lite [Lower Priority]',
           videoRes: '720p',
           videoLength: 10,
           veoDuration: 6,
@@ -2330,8 +2326,8 @@
       // TOOLS VIEW (Authentic Google Flow Creative Tools)
       // -----------------------------------------------------------------------
       const FLOW_TOOLS = [
-        { id: 't2v', title: 'Text to Video', badge: 'Omni 1.2 Flash', desc: 'Generate fluid 720p cinematic clips with audio directly from a text prompt.', preset: { mode: 'video', videoSubmode: 'ingredients', videoModel: 'Omni 1.2 Flash', videoAspect: '16:9' }, prompt: 'Sweeping aerial shot over misty mountains at golden hour, cinematic 35mm lens' },
-        { id: 'frames', title: 'Frames to Video', badge: 'Start & End', desc: 'Upload start and end keyframes to interpolate smooth camera motion between shots.', preset: { mode: 'video', videoSubmode: 'frames', videoModel: 'Omni 1.2 Pro', videoAspect: '16:9' }, prompt: 'Smooth camera push-in transitioning from dawn light into starry twilight' },
+        { id: 't2v', title: 'Text to Video', badge: 'Veo 3.1 - Lite [Lower Priority]', desc: 'Generate fluid 720p cinematic clips with audio directly from a text prompt.', preset: { mode: 'video', videoSubmode: 'ingredients', videoModel: 'Veo 3.1 - Lite [Lower Priority]', videoAspect: '16:9' }, prompt: 'Sweeping aerial shot over misty mountains at golden hour, cinematic 35mm lens' },
+        { id: 'frames', title: 'Frames to Video', badge: 'Start & End', desc: 'Upload start and end keyframes to interpolate smooth camera motion between shots.', preset: { mode: 'video', videoSubmode: 'frames', videoModel: 'Veo 3.1 - Lite [Lower Priority]', videoAspect: '16:9' }, prompt: 'Smooth camera push-in transitioning from dawn light into starry twilight' },
         { id: 'ingredients', title: 'Ingredients to Video', badge: 'Consistent', desc: 'Combine characters, props, and environments from your library into one coherent shot.', preset: { mode: 'video', videoSubmode: 'ingredients', videoModel: 'Veo 3.1 - Lite [Lower Priority]', videoAspect: '9:16' }, prompt: 'Character walking through a neon-lit rain street, tracking shot' },
         { id: 'imagen', title: 'Image Studio', badge: 'Nano Banana 2.1', desc: 'Create zero-credit storyboards, keyframes, and character portraits in seconds.', preset: { mode: 'image', imageModel: 'Nano Banana 2.1', imageAspect: '16:9' }, prompt: 'Editorial film still of a lone astronaut standing on red sandstone dunes, soft rim light' },
         { id: 'char', title: 'Character Consistency', badge: 'Characters', desc: 'Build reusable actors with locked faces, wardrobes, and voices across scenes.', action: 'character' },
@@ -2994,6 +2990,7 @@
           });
         }
 
+        const refImages = (proj.media || []).filter(m => (proj.attachedAssetIds || []).includes(m.id) && typeof m.thumb === 'string' && m.thumb.startsWith('data:image')).slice(0,5).map(m => m.thumb);
         if (state.prefs.clearPromptOnSubmit) {
           proj.draftPrompt = '';
           proj.attachedAssetIds = [];
@@ -3016,6 +3013,7 @@
             const res = await fetch('/api/studio/jobs', {
               method: 'POST', headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ prompt: promptText, mode: g.mode, count: g.count,
+                refs: refImages,
                 model: g.mode === 'video' ? g.videoModel : g.imageModel,
                 aspect: g.mode === 'video' ? g.videoAspect : g.imageAspect,
                 duration: durVal, resolution: resVal, cost })
@@ -3025,7 +3023,7 @@
             if (typeof job.credits === 'number') { state.creditsBalance = job.credits; renderProfilePopoverUI(); }
             showToast(`Queue position ${job.position} — generating…`);
             while (true) {
-              await new Promise(r => setTimeout(r, 2000));
+              await new Promise(r => setTimeout(r, 1000));
               const jr = await fetch('/api/studio/jobs/' + job.id);
               const j = await jr.json();
               if (j.status === 'done' || j.status === 'failed') {
@@ -3080,7 +3078,7 @@
           };
           proj.media.unshift(newItem);
 
-          if (!isVideo && !isAudio && file.size < 350000) {
+          if (!isVideo && !isAudio && file.size < 3000000) {
             const reader = new FileReader();
             reader.onload = () => {
               if (typeof reader.result === 'string') {
@@ -3109,7 +3107,7 @@
       document.getElementById('home-brand-btn').addEventListener('click', () => setView('home'));
       btnNewProject.addEventListener('click', () => createNewProject(false));
       document.getElementById('btn-try-now').addEventListener('click', () => {
-        createNewProject(true, { mode: 'video', videoModel: 'Omni 1.2 Flash' });
+        createNewProject(true, { mode: 'video', videoModel: 'Veo 3.1 - Lite [Lower Priority]' });
       });
 
       document.getElementById('btn-close-hero').addEventListener('click', () => {
