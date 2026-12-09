@@ -91,6 +91,8 @@ async function boot(){
   me = d.user;
   if(d.setupNeeded) return renderAuth(true);
   if(!me) return renderAuth(false);
+  // Regular users land directly in the Studio website after login.
+  if(me.role==='user' && !location.search.includes('dashboard')){ location.href='/studio'; return; }
   await loadApps();
   renderHome();
 }
@@ -127,6 +129,7 @@ function renderHome(){
   <header>
     <div class="logo">Session<span>Gate</span></div>
     <div class="row"><span class="muted">${esc(me.username)} (${me.role})</span>
+    <button class="teal small" onclick="location.href='/studio'">🎬 Studio Open</button>
     <button class="ghost small" onclick="logout()">Logout</button></div>
   </header>
   <h1 style="margin:0 0 6px">${isAdmin ? 'Admin Dashboard' : 'Tomar App Gula'}</h1>
