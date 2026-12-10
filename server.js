@@ -779,7 +779,7 @@ const server = http.createServer(async (req, res) => {
         holder.credits -= cost; saveDb();
         const job = { id: "job-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
           username: auth.username, prompt, mode, count,
-          model: mode === "video" ? "Veo 3.1 - Lite [Lower Priority]" : (b.model || ""), aspect: b.aspect || "",
+          model: b.model || (mode === "video" ? "Omni 1.2 Flash" : ""), aspect: b.aspect || "",
           duration: b.duration || null, resolution: b.resolution || null, cost,
           refs: Array.isArray(b.refs) ? b.refs.filter((r) => typeof r === "string" && r.startsWith("data:image")).slice(0, 5) : [],
           status: "queued", results: [], createdAt: new Date().toISOString() };
@@ -973,6 +973,11 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true });
       }
       if (p === "/api/admin/logs" && req.method === "GET") return sendJson(res, 200, { logs: db.logs.slice(0, 100) });
+      const killMatch = p.match(/^\/api\/admin\/live\/([^/]+)$/);
+      if (killMatch && req.method === "DELETE") {
+        await closeBrowserSession(killMatch[1]);
+        return sendJson(res, 200, { ok: true });
+      }
       if (p === "/api/admin/live" && req.method === "GET") {
         return sendJson(res, 200, {
           live: [...liveSessions.values()].map((s) => ({ id: s.id, username: s.username, appName: s.appName, mode: s.mode, since: new Date(s.createdAt).toISOString() })),
@@ -1032,7 +1037,7 @@ wss.on("connection", async (ws, req) => {
           } catch { /* closed */ }
         }, 350);
       });
-      session.vw = session.vw || 1280; session.vh = session.vh || 800; session.quality = session.quality || 82;
+      session.vw = session.vw || 1280; session.vh = session.vh || 800; session.quality = session.quality || 75;
       await cdp.send("Page.startScreencast", { format: "jpeg", quality: session.quality, everyNthFrame: 1, maxWidth: session.vw, maxHeight: session.vh });
     }
     ws.send(JSON.stringify({ type: "url", url: session.page.url() }));
@@ -1069,7 +1074,7 @@ wss.on("connection", async (ws, req) => {
           }
         }
       } else if (m.type === "quality") {
-        const modes = { auto: [82, 95], clear: [92, 98], smooth: [60, 90] };
+        const modes = { auto: [75, 95], clear: [92, 98], smooth: [55, 90] };
         const [q, sq] = modes[m.mode] || modes.auto;
         session.quality = q; session.sharpQuality = sq;
         if (session.cdp) {
