@@ -686,14 +686,47 @@ async function runStudioJob(job) {
   saveDb();
 }
 async function executeOnServer(job, server) {
-  // DEMO worker: proves UI -> queue -> result loop. Real worker drives the
-  // connected backend browser and returns the generated media URLs.
-  await new Promise((r) => setTimeout(r, 4000));
-  job.results = Array.from({ length: job.count }, (_, i) => {
-    const label = `${job.mode === "video" ? "VIDEO" : "IMAGE"} ${i + 1}/${job.count} · ${job.model || ""} · ${job.aspect || ""}`;
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2a1e63"/><stop offset="1" stop-color="#063b36"/></linearGradient></defs><rect width="1280" height="720" fill="url(#g)"/><text x="640" y="330" font-family="sans-serif" font-size="44" fill="#fff" text-anchor="middle">${label.replace(/&/g,"&amp;")}</text><text x="640" y="395" font-family="sans-serif" font-size="30" fill="#cfd6ff" text-anchor="middle">${String(job.prompt).slice(0,60).replace(/&/g,"&amp;").replace(/</g,"&lt;")}</text><text x="640" y="455" font-family="sans-serif" font-size="24" fill="#8f9bbd" text-anchor="middle">DEMO result — backend worker not connected yet</text></svg>`;
-    return "data:image/svg+xml;base64," + Buffer.from(svg).toString("base64");
+  // Muse worker: our logged-in Muse account makes the media and sends it back.
+  const app = db.apps.find((a) => /muse/i.test(a.name) && a.sessionEnc) ||
+              db.apps.find((a) => a.sessionEnc);
+  if (!app) throw new Error("Worker account connect kora nai — admin age Muse login kore session save korbe");
+  const br = await getBrowser();
+  const context = await br.newContext({
+    viewport: { width: 1280, height: 900 },
+    storageState: decryptJSON(app.sessionEnc),
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
   });
+  try {
+    const page = await context.newPage();
+    await page.goto(app.url || "https://muse.ai/", { waitUntil: "domcontentloaded", timeout: 60000 });
+    const box = page.locator('textarea, [contenteditable="true"]').last();
+    await box.waitFor({ state: "visible", timeout: 60000 });
+    const before = await page.evaluate(() =>
+      [...document.querySelectorAll("video,img")].map((e) => e.currentSrc || e.src).filter(Boolean));
+    const kind = job.mode === "video" ? "video" : "image";
+    const instruction =
+      `Generate a ${kind} for me. Prompt: ${job.prompt}. ` +
+      `Settings: aspect ${job.aspect || "16:9"}${job.mode === "video" ? `, duration ${job.duration || 10} seconds, resolution ${job.resolution || "720p"}` : `, resolution ${job.resolution || "2K"}`}, ` +
+      `count ${job.count}, model ${job.model || "default"}. ` +
+      `Reply with the generated ${kind} only.`;
+    await box.click();
+    await box.fill(instruction).catch(async () => { await page.keyboard.type(instruction); });
+    await page.keyboard.press("Enter");
+    const deadline = Date.now() + 8 * 60 * 1000;
+    while (Date.now() < deadline) {
+      await page.waitForTimeout(5000);
+      const media = await page.evaluate(() =>
+        [...document.querySelectorAll("video,img")].map((e) => e.currentSrc || e.src).filter(Boolean));
+      const fresh = media.filter((u) => !before.includes(u) && /^https?:/.test(u));
+      const wanted = job.mode === "video"
+        ? fresh.filter((u) => /\.mp4|video/i.test(u))
+        : fresh.filter((u) => !/\.mp4/i.test(u));
+      if (wanted.length) { job.results = wanted.slice(0, job.count); return; }
+    }
+    throw new Error("Muse worker timeout — media asheni");
+  } finally {
+    await context.close().catch(() => {});
+  }
 }
 
 // ---------- main server ----------
