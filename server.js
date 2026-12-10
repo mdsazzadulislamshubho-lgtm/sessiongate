@@ -796,7 +796,38 @@ const server = http.createServer(async (req, res) => {
     }
 
     // service jobs: credit-system Worker -> our logged-in browser account worker
-    if (p.startsWith("/api/service/jobs")) {
+        // ---- Muse Worker API: logged-in Muse account generates via API key ----
+    if (p.startsWith("/api/v1/")) {
+      const key = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "") || req.headers["x-api-key"];
+      const keys = db.apiKeys || [];
+      if (!key || !(keys.includes(key) || (process.env.API_KEY && key === process.env.API_KEY)))
+        return sendJson(res, 401, { error: "Bad API key" });
+      if (p === "/api/v1/generate" && req.method === "POST") {
+        const b = await readBody(req);
+        const prompt = String(b.prompt || "").trim();
+        if (!prompt) return sendJson(res, 400, { error: "prompt required" });
+        const mode = b.mode === "video" ? "video" : "image";
+        const job = { id: "job-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+          username: "api", prompt, mode,
+          count: Math.max(1, Math.min(4, Math.round(b.count || 1))),
+          model: b.model || "", aspect: b.aspect || (mode === "video" ? "16:9" : ""),
+          duration: b.duration || (mode === "video" ? 10 : null),
+          resolution: b.resolution || (mode === "video" ? "720p" : "2K"), cost: 0,
+          refs: Array.isArray(b.refs) ? b.refs.filter((r) => typeof r === "string" && r.startsWith("data:image")).slice(0, 5) : [],
+          status: "queued", results: [], createdAt: new Date().toISOString() };
+        studioJobs.set(job.id, job);
+        runStudioJob(job).catch((e) => { job.status = "failed"; job.error = e.message; });
+        return sendJson(res, 201, { id: job.id, status: job.status });
+      }
+      const jm = p.match(/^\/api\/v1\/jobs\/([^/]+)$/);
+      if (jm && req.method === "GET") {
+        const job = studioJobs.get(jm[1]);
+        if (!job) return sendJson(res, 404, { error: "Job pawa jayni" });
+        return sendJson(res, 200, { id: job.id, status: job.status, results: job.results, error: job.error || null });
+      }
+      return sendJson(res, 404, { error: "Not found" });
+    }
+if (p.startsWith("/api/service/jobs")) {
       if (!process.env.SERVICE_TOKEN || req.headers["x-service-token"] !== process.env.SERVICE_TOKEN)
         return sendJson(res, 403, { error: "Bad service token" });
       if (p === "/api/service/jobs" && req.method === "POST") {
@@ -941,6 +972,13 @@ const server = http.createServer(async (req, res) => {
       // ----- admin only below -----
       if (p.startsWith("/api/admin/") && !isAdmin && !isReseller) return sendJson(res, 403, { error: "Admin only" });
       if (p.startsWith("/api/admin/") && isReseller && !/^\/api\/admin\/(users|plans|settings)/.test(p)) return sendJson(res, 403, { error: "Reseller access nai" });
+      if (p === "/api/admin/api-keys" && req.method === "POST") {
+        if (!isAdmin) return sendJson(res, 403, { error: "Admin only" });
+        db.apiKeys = db.apiKeys || [];
+        const k = "sg_" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+        db.apiKeys.push(k); saveDb();
+        return sendJson(res, 201, { apiKey: k });
+      }
       if (p === "/api/admin/worker-debug" && req.method === "GET") {
         if (!isAdmin) return sendJson(res, 403, { error: "Admin only" });
         return sendJson(res, 200, db.workerDebug || {});
