@@ -699,7 +699,9 @@ async function executeOnServer(job, server) {
   try {
     const page = await context.newPage();
     await page.goto(app.url || "https://muse.ai/", { waitUntil: "domcontentloaded", timeout: 60000 });
-    const box = page.locator('textarea, [contenteditable="true"]').last();
+    await page.getByText(/new chat/i).first().click({ timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(3000);
+    const box = page.locator('textarea[placeholder*="Message" i], [contenteditable="true"][data-placeholder*="Message" i], textarea, [contenteditable="true"]').last();
     await box.waitFor({ state: "visible", timeout: 60000 });
     const mediaList = () => page.evaluate(() =>
       [...document.querySelectorAll("video,img")].map((e) => ({
