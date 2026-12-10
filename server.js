@@ -716,6 +716,13 @@ async function executeOnServer(job, server) {
     await box.click();
     await box.fill(instruction).catch(async () => { await page.keyboard.type(instruction); });
     await page.keyboard.press("Enter");
+    await page.waitForTimeout(15000);
+    db.workerDebug = {
+      at: new Date().toISOString(), url: page.url(),
+      text: (await page.evaluate(() => document.body.innerText.slice(0, 2000)).catch(() => "")),
+      media: await mediaList().catch(() => []),
+    };
+    saveDb();
     const deadline = Date.now() + 8 * 60 * 1000;
     while (Date.now() < deadline) {
       await page.waitForTimeout(5000);
@@ -934,6 +941,10 @@ const server = http.createServer(async (req, res) => {
       // ----- admin only below -----
       if (p.startsWith("/api/admin/") && !isAdmin && !isReseller) return sendJson(res, 403, { error: "Admin only" });
       if (p.startsWith("/api/admin/") && isReseller && !/^\/api\/admin\/(users|plans|settings)/.test(p)) return sendJson(res, 403, { error: "Reseller access nai" });
+      if (p === "/api/admin/worker-debug" && req.method === "GET") {
+        if (!isAdmin) return sendJson(res, 403, { error: "Admin only" });
+        return sendJson(res, 200, db.workerDebug || {});
+      }
       if (p === "/api/admin/dashboard" && req.method === "GET") {
         if (!isAdmin) return sendJson(res, 403, { error: "Admin only" });
         const gens = db.generations || [], txs = db.creditTx || [];
