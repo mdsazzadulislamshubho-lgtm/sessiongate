@@ -612,6 +612,22 @@ function studioCredits(auth) {
   if (u && u.credits == null) u.credits = 45000;
   return u;
 }
+function creditSettings() {
+  if (!db.creditSettings) db.creditSettings = { video_5: 10, video_10: 15, video_15: 20, image_cost: 2 };
+  return db.creditSettings;
+}
+function creditTx(username, actor, amount, kind, note) {
+  if (!db.creditTx) db.creditTx = [];
+  db.creditTx.unshift({ id: uid(), username, actor, amount, kind, note: note || "", at: new Date().toISOString() });
+  db.creditTx = db.creditTx.slice(0, 1000);
+}
+function genRecord(job, status) {
+  if (!db.generations) db.generations = [];
+  let g = db.generations.find((x) => x.id === job.id);
+  if (!g) { g = { id: job.id, username: job.username, mode: job.mode, cost: job.cost || 0, at: Date.now() }; db.generations.unshift(g); }
+  g.status = status;
+  db.generations = db.generations.slice(0, 1000);
+}
 // Backend server pool: jobs auto-switch to the least-loaded healthy server.
 function studioServers() {
   if (!db.studioServers) {
@@ -647,7 +663,7 @@ async function runStudioJob(job) {
     try {
       await executeOnServer(job, server);
       server.doneJobs++;
-      job.status = "done";
+      job.status = "done"; genRecord(job, "done"); saveDb();
       logEvent("studio-job", `${job.id} done on ${server.name} (attempt ${attempt + 1})`);
       return;
     } catch (e) {
@@ -662,6 +678,12 @@ async function runStudioJob(job) {
   }
   job.status = "failed";
   job.error = lastError ? lastError.message : "Generation failed";
+  genRecord(job, "failed");
+  if (job.cost > 0 && job.username !== "service") { // refund on failure
+    const holder = job.username === db.admin?.username ? db.admin : db.users.find((x) => x.username === job.username);
+    if (holder) { holder.credits = (holder.credits || 0) + job.cost; creditTx(job.username, null, job.cost, "refund", job.id); }
+  }
+  saveDb();
 }
 async function executeOnServer(job, server) {
   // DEMO worker: proves UI -> queue -> result loop. Real worker drives the
@@ -688,6 +710,9 @@ const server = http.createServer(async (req, res) => {
       const auth = authFromReq(req);
       return sendJson(res, 200, {
         setupNeeded: !db.admin,
+        username: auth ? auth.username : null,
+        role: auth ? auth.role : null,
+        credits: auth ? (studioCredits(auth)?.credits ?? 0) : 0,
         user: auth ? { username: auth.username, role: auth.role } : null,
       });
     }
@@ -713,11 +738,11 @@ const server = http.createServer(async (req, res) => {
       }
       const u = db.users.find((x) => x.username === username);
       if (u && verifyPassword(b.password || "", u.hash)) {
-        if (!u.active) return sendJson(res, 403, { error: "Account off kora ache — admin er sathe kotha bolo" });
+        if (!u.active || u.banned) return sendJson(res, 403, { error: "Account off kora ache — admin er sathe kotha bolo" });
         if (u.expiresAt && new Date(u.expiresAt) < new Date()) return sendJson(res, 403, { error: "Meyad shesh — renew korte admin ke bolo" });
-        const token = createPortalSession({ role: "user", username, userId: u.id });
+        const token = createPortalSession({ role: u.role || "user", username, userId: u.id });
         logEvent("login", `User login: ${username}`);
-        return sendJson(res, 200, { ok: true, role: "user" }, { "set-cookie": sessionCookie(token) });
+        return sendJson(res, 200, { ok: true, role: u.role || "user" }, { "set-cookie": sessionCookie(token) });
       }
       return sendJson(res, 401, { error: "Username/password bhul" });
     }
@@ -727,11 +752,45 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true }, { "set-cookie": "portal_session=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax" });
     }
 
+    // service jobs: credit-system Worker -> our logged-in browser account worker
+    if (p.startsWith("/api/service/jobs")) {
+      if (!process.env.SERVICE_TOKEN || req.headers["x-service-token"] !== process.env.SERVICE_TOKEN)
+        return sendJson(res, 403, { error: "Bad service token" });
+      if (p === "/api/service/jobs" && req.method === "POST") {
+        const b = await readBody(req);
+        const prompt = String(b.prompt || "").trim();
+        if (!prompt) return sendJson(res, 400, { error: "Prompt dao" });
+        const count = Math.max(1, Math.min(4, Math.round(b.count || 1)));
+        const mode = b.mode === "video" ? "video" : "image";
+        const job = { id: "job-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+          username: "service", prompt, mode, count,
+          model: b.model || (mode === "video" ? "Omni 1.2 Flash" : ""), aspect: b.aspect || "",
+          duration: b.duration || null, resolution: b.resolution || null, cost: 0,
+          refs: Array.isArray(b.refs) ? b.refs.filter((r) => typeof r === "string" && r.startsWith("data:image")).slice(0, 5) : [],
+          status: "queued", results: [], createdAt: new Date().toISOString() };
+        studioJobs.set(job.id, job);
+        runStudioJob(job).catch((e) => { job.status = "failed"; job.error = e.message; });
+        return sendJson(res, 201, { id: job.id, status: job.status });
+      }
+      const sm = p.match(/^\/api\/service\/jobs\/([^/]+)$/);
+      if (sm && req.method === "GET") {
+        const job = studioJobs.get(sm[1]);
+        if (!job) return sendJson(res, 404, { error: "Job pawa jayni" });
+        return sendJson(res, 200, { id: job.id, status: job.status, results: job.results, error: job.error || null });
+      }
+      return sendJson(res, 404, { error: "Not found" });
+    }
+
     // everything below needs login
     const auth = authFromReq(req);
     if (p.startsWith("/api/")) {
       if (!auth) return sendJson(res, 401, { error: "Age login koro" });
       const isAdmin = auth.role === "admin";
+      const isReseller = auth.role === "reseller";
+      if (p === "/api/me" && req.method === "GET") {
+        const holder = studioCredits(auth);
+        return sendJson(res, 200, { username: auth.username, role: auth.role, credits: holder ? holder.credits : 0 });
+      }
 
       if (p === "/api/apps" && req.method === "GET") {
         let apps = db.apps;
@@ -772,18 +831,20 @@ const server = http.createServer(async (req, res) => {
         if (!prompt) return sendJson(res, 400, { error: "Prompt dao" });
         const count = Math.max(1, Math.min(4, Math.round(b.count || 1)));
         const mode = b.mode === "video" ? "video" : "image";
-        const cost = count * (mode === "video" ? 15 : 10);
+        const cs = creditSettings();
+        const dur = Number(b.duration) || 5;
+        const cost = count * (mode === "image" ? cs.image_cost : dur <= 5 ? cs.video_5 : dur <= 10 ? cs.video_10 : cs.video_15);
         const holder = studioCredits(auth);
         if (!holder) return sendJson(res, 403, { error: "Account pawa jayni" });
-        if (holder.credits < cost) return sendJson(res, 402, { error: "Credits nai", credits: holder.credits });
-        holder.credits -= cost; saveDb();
+        if (holder.credits < cost) return sendJson(res, 402, { error: "ক্রেডিট শেষ, অ্যাডমিনের সাথে যোগাযোগ করুন", credits: holder.credits, cost });
+        holder.credits -= cost; creditTx(auth.username, auth.username, -cost, "generation", mode); saveDb();
         const job = { id: "job-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
           username: auth.username, prompt, mode, count,
           model: b.model || (mode === "video" ? "Omni 1.2 Flash" : ""), aspect: b.aspect || "",
           duration: b.duration || null, resolution: b.resolution || null, cost,
           refs: Array.isArray(b.refs) ? b.refs.filter((r) => typeof r === "string" && r.startsWith("data:image")).slice(0, 5) : [],
           status: "queued", results: [], createdAt: new Date().toISOString() };
-        studioJobs.set(job.id, job);
+        studioJobs.set(job.id, job); genRecord(job, "pending"); saveDb();
         const position = [...studioJobs.values()].filter((j) => j.status === "queued" || j.status === "running").length;
         runStudioJob(job).catch((e) => { job.status = "failed"; job.error = e.message; });
         logEvent("studio-job", `${auth.username}: ${mode} x${count} (${cost} credits)`);
@@ -835,7 +896,45 @@ const server = http.createServer(async (req, res) => {
       }
 
       // ----- admin only below -----
-      if (p.startsWith("/api/admin/") && !isAdmin) return sendJson(res, 403, { error: "Admin only" });
+      if (p.startsWith("/api/admin/") && !isAdmin && !isReseller) return sendJson(res, 403, { error: "Admin only" });
+      if (p.startsWith("/api/admin/") && isReseller && !/^\/api\/admin\/(users|plans|settings)/.test(p)) return sendJson(res, 403, { error: "Reseller access nai" });
+      if (p === "/api/admin/dashboard" && req.method === "GET") {
+        if (!isAdmin) return sendJson(res, 403, { error: "Admin only" });
+        const gens = db.generations || [], txs = db.creditTx || [];
+        const since = (ms) => gens.filter((g) => g.status === "done" && g.at > Date.now() - ms);
+        const cnt = (list, mode) => list.filter((g) => g.mode === mode).length;
+        return sendJson(res, 200, {
+          users: db.users.filter((u) => (u.role || "user") === "user").length,
+          resellers: db.users.filter((u) => u.role === "reseller").length,
+          creditsGiven: txs.filter((t) => t.amount > 0 && t.kind !== "refund").reduce((a, t) => a + t.amount, 0),
+          creditsUsed: -txs.filter((t) => t.kind === "generation").reduce((a, t) => a + t.amount, 0),
+          today: { video: cnt(since(86400e3), "video"), image: cnt(since(86400e3), "image") },
+          week: { video: cnt(since(7 * 86400e3), "video"), image: cnt(since(7 * 86400e3), "image") },
+          month: { video: cnt(since(30 * 86400e3), "video"), image: cnt(since(30 * 86400e3), "image") },
+          recent: gens.slice(0, 30),
+        });
+      }
+      if (p === "/api/admin/plans" && req.method === "GET") return sendJson(res, 200, { plans: db.plans || [] });
+      if (p === "/api/admin/plans" && req.method === "POST") {
+        if (!isAdmin) return sendJson(res, 403, { error: "Admin only" });
+        const b = await readBody(req);
+        if (!db.plans) db.plans = [];
+        const plan = { id: b.id || uid(), name: String(b.name || "Plan"), credits: Number(b.credits) || 0 };
+        const i = db.plans.findIndex((x) => x.id === plan.id);
+        if (i >= 0) db.plans[i] = plan; else db.plans.push(plan);
+        saveDb(); return sendJson(res, 200, { ok: true, plan });
+      }
+      if (p === "/api/admin/settings" && req.method === "GET") return sendJson(res, 200, { settings: creditSettings() });
+      if (p === "/api/admin/settings" && req.method === "PUT") {
+        if (!isAdmin) return sendJson(res, 403, { error: "Admin only" });
+        const b = await readBody(req), cs = creditSettings();
+        for (const k of ["video_5", "video_10", "video_15", "image_cost"]) if (b[k] !== undefined) cs[k] = Number(b[k]);
+        saveDb(); return sendJson(res, 200, { ok: true, settings: cs });
+      }
+      if (p === "/api/admin/credit-logs" && req.method === "GET") {
+        if (!isAdmin) return sendJson(res, 403, { error: "Admin only" });
+        return sendJson(res, 200, { logs: (db.creditTx || []).slice(0, 200) });
+      }
 
       if (p === "/api/admin/apps" && req.method === "POST") {
         const b = await readBody(req);
@@ -932,8 +1031,10 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true, cookieCount: cookies.length });
       }
       if (p === "/api/admin/users" && req.method === "GET") {
+        const list = isReseller ? db.users.filter((u) => u.resellerId === auth.userId) : db.users;
         return sendJson(res, 200, {
-          users: db.users.map((u) => ({ id: u.id, username: u.username, active: u.active, expiresAt: u.expiresAt, appIds: u.appIds || [], createdAt: u.createdAt })),
+          users: list.map((u) => ({ id: u.id, username: u.username, role: u.role || "user", credits: u.credits ?? 45000, banned: !!u.banned, planId: u.planId || null, active: u.active, expiresAt: u.expiresAt, appIds: u.appIds || [], createdAt: u.createdAt })),
+          myCredits: studioCredits(auth)?.credits ?? 0,
         });
       }
       if (p === "/api/admin/users" && req.method === "POST") {
@@ -942,21 +1043,45 @@ const server = http.createServer(async (req, res) => {
         if (!username || !b.password || b.password.length < 6) return sendJson(res, 400, { error: "Username + kompokkhe 6 character password dao" });
         if (username === db.admin?.username || db.users.some((u) => u.username === username)) return sendJson(res, 409, { error: "Ei username already ache" });
         const days = Number(b.days || 0);
+        const startCredits = Math.max(0, Number(b.credits) || 0);
+        if (isReseller) {
+          const me = db.users.find((x) => x.id === auth.userId);
+          if (!me || (me.credits ?? 45000) < startCredits) return sendJson(res, 402, { error: "Pool-e porjapto credit nai" });
+          me.credits = (me.credits ?? 45000) - startCredits;
+          creditTx(auth.username, auth.username, -startCredits, "reseller_grant", username);
+        }
         const user = {
           id: uid(), username, hash: hashPassword(b.password), active: true,
+          role: isAdmin && b.role === "reseller" ? "reseller" : "user",
+          credits: startCredits, banned: false, resellerId: isReseller ? auth.userId : null, planId: b.planId || null,
           appIds: Array.isArray(b.appIds) ? b.appIds : [],
           expiresAt: days > 0 ? new Date(Date.now() + days * 86400000).toISOString() : null,
           createdAt: new Date().toISOString(),
         };
-        db.users.push(user); saveDb();
+        db.users.push(user);
+        if (startCredits) creditTx(username, auth.username, startCredits, "grant", "Initial");
+        saveDb();
         logEvent("user-add", `User created: ${username} (${days || "no"} day plan)`);
         return sendJson(res, 201, { ok: true, id: user.id });
       }
       const userMatch = p.match(/^\/api\/admin\/users\/([^/]+)$/);
       if (userMatch && req.method === "PUT") {
         const u = db.users.find((x) => x.id === userMatch[1]);
-        if (!u) return sendJson(res, 404, { error: "User nai" });
+        if (!u || (isReseller && u.resellerId !== auth.userId)) return sendJson(res, 404, { error: "User nai" });
         const b = await readBody(req);
+        if (b.creditsDelta) {
+          const d = Number(b.creditsDelta);
+          if (isReseller && d > 0) {
+            const me = db.users.find((x) => x.id === auth.userId);
+            if (!me || (me.credits ?? 45000) < d) return sendJson(res, 402, { error: "Pool-e porjapto credit nai" });
+            me.credits = (me.credits ?? 45000) - d;
+            creditTx(auth.username, auth.username, -d, "reseller_grant", u.username);
+          }
+          u.credits = (u.credits ?? 45000) + d;
+          creditTx(u.username, auth.username, d, d > 0 ? "grant" : "deduct", b.note || "");
+        }
+        if (b.banned !== undefined && isAdmin) u.banned = !!b.banned;
+        if (b.planId !== undefined) u.planId = b.planId;
         if (b.active !== undefined) u.active = !!b.active;
         if (Array.isArray(b.appIds)) u.appIds = b.appIds;
         if (b.days !== undefined) u.expiresAt = Number(b.days) > 0 ? new Date(Date.now() + Number(b.days) * 86400000).toISOString() : null;
@@ -967,6 +1092,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (userMatch && req.method === "DELETE") {
         const u = db.users.find((x) => x.id === userMatch[1]);
+        if (isReseller && (!u || u.resellerId !== auth.userId)) return sendJson(res, 404, { error: "User nai" });
         db.users = db.users.filter((x) => x.id !== userMatch[1]);
         saveDb();
         if (u) for (const [id, s] of liveSessions) if (s.username === u.username) await closeBrowserSession(id);
@@ -990,7 +1116,7 @@ const server = http.createServer(async (req, res) => {
     if ((p === "/studio" || p === "/studio.html") && !auth) {
       res.writeHead(302, { location: "/" }); return res.end();
     }
-    const filePath = path.join(ROOT, "public", p === "/" ? "index.html" : p === "/studio" ? "studio.html" : p);
+    const filePath = path.join(ROOT, "public", p === "/" ? "index.html" : p === "/studio" ? "studio.html" : p === "/admin" ? "admin.html" : p);
     if (!filePath.startsWith(path.join(ROOT, "public"))) { res.writeHead(403); return res.end(); }
     fs.readFile(filePath, (err, data) => {
       if (err) { res.writeHead(404); return res.end("not found"); }
