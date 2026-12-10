@@ -974,7 +974,7 @@
               <div id="omni-extra-controls" class="space-y-2">
                 <div class="grid grid-cols-2 gap-1 p-1 rounded-[14px] bg-[#222222]">
                   <button id="res-btn-360p" type="button" class="h-[34px] rounded-[10px] flex items-center justify-center gap-1.5 text-[12.5px] font-medium transition cursor-pointer">
-                    <span>360p</span>
+                    <span>1080p</span>
                     <svg class="w-3.5 h-3.5 text-neutral-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
                       <circle cx="12" cy="12" r="9"/>
                       <path d="M12 11v5M12 8h.01" stroke-linecap="round"/>
@@ -990,15 +990,15 @@
                     <span class="text-neutral-400">Length</span>
                     <span id="length-value-label" class="text-white font-semibold">10 Sec</span>
                   </div>
-                  <input id="video-length-slider" type="range" min="4" max="10" step="1" value="10" class="flow-slider" />
+                  <input id="video-length-slider" type="range" min="5" max="15" step="5" value="10" class="flow-slider" />
                 </div>
               </div>
 
               <!-- Veo Controls: 4s | 6s | 8s discrete duration pills -->
               <div id="veo-duration-controls" class="hidden grid grid-cols-3 gap-1 p-1 rounded-[14px] bg-[#222222]">
-                <button type="button" data-veo-dur="4" class="veo-dur-btn h-[32px] rounded-[10px] text-[12.5px] font-medium transition cursor-pointer">4s</button>
-                <button type="button" data-veo-dur="6" class="veo-dur-btn h-[32px] rounded-[10px] text-[12.5px] font-medium transition cursor-pointer">6s</button>
-                <button type="button" data-veo-dur="8" class="veo-dur-btn h-[32px] rounded-[10px] text-[12.5px] font-medium transition cursor-pointer">8s</button>
+                <button type="button" data-veo-dur="5" class="veo-dur-btn h-[32px] rounded-[10px] text-[12.5px] font-medium transition cursor-pointer">5s</button>
+                <button type="button" data-veo-dur="10" class="veo-dur-btn h-[32px] rounded-[10px] text-[12.5px] font-medium transition cursor-pointer">10s</button>
+                <button type="button" data-veo-dur="15" class="veo-dur-btn h-[32px] rounded-[10px] text-[12.5px] font-medium transition cursor-pointer">15s</button>
               </div>
             </div>
 
@@ -2896,7 +2896,7 @@
             : 'veo-dur-btn h-[32px] rounded-[10px] text-[12.5px] font-medium text-neutral-300 hover:text-white transition cursor-pointer';
         });
 
-        resBtn360p.className = g.videoRes === '360p'
+        resBtn360p.className = g.videoRes === '1080p'
           ? 'h-[34px] rounded-[10px] flex items-center justify-center gap-1.5 text-[12.5px] font-medium bg-[#3b3b3b] text-white transition cursor-pointer'
           : 'h-[34px] rounded-[10px] flex items-center justify-center gap-1.5 text-[12.5px] font-medium text-neutral-300 hover:text-white transition cursor-pointer';
         resBtn720p.className = g.videoRes === '720p'
@@ -3621,7 +3621,7 @@
       });
 
       resBtn360p.addEventListener('click', () => {
-        getActiveGen().videoRes = '360p';
+        getActiveGen().videoRes = '1080p';
         saveState();
         renderSettingsUI();
       });
@@ -4029,5 +4029,16 @@
       renderWorkspacePrefsUI();
     })();
   </script>
-</body>
+<script>
+(async()=>{const sync=async()=>{try{const r=await fetch('/api/me');if(!r.ok)return;const me=await r.json();
+window.__credits=me.credits;
+document.querySelectorAll('#credits-count-label,#profile-credits-amount').forEach(e=>e.textContent=Number(me.credits).toLocaleString()+' credits');
+let b=document.getElementById('credit-empty-banner');
+if(me.credits<=0&&!b){b=document.createElement('div');b.id='credit-empty-banner';
+b.textContent='ক্রেডিট শেষ, অ্যাডমিনের সাথে যোগাযোগ করুন';
+b.style.cssText='position:fixed;top:0;left:0;right:0;z-index:9999;background:#b91c1c;color:#fff;text-align:center;padding:10px;font-weight:600';
+document.body.appendChild(b)}
+if(me.credits>0&&b)b.remove();}catch(e){}};
+await sync();setInterval(sync,4000);})();
+</script></body>
 </html>
