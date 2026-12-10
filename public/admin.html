@@ -1,0 +1,71 @@
+<!doctype html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Admin Panel</title><style>
+body{font-family:system-ui;background:#0a0a0a;color:#eee;margin:0;padding:16px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.card{background:#171717;border-radius:14px;padding:16px}.card b{font-size:26px;display:block}
+button{background:#7c5cff;color:#fff;border:0;padding:10px 14px;border-radius:10px;cursor:pointer;margin:4px}
+input,select{padding:10px;border-radius:8px;border:1px solid #333;background:#222;color:#fff;margin:4px}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;border-bottom:1px solid #2a2a2a;text-align:left}
+section{background:#121212;border-radius:14px;padding:16px;margin:16px 0;overflow-x:auto}
+#menu{display:none;background:#1c1c1c;border-radius:12px;padding:10px}
+</style></head><body>
+<h2>Admin Panel <button style="float:right" onclick="menu.style.display=menu.style.display==='block'?'none':'block'">⋮</button></h2>
+<div id="menu">
+<button onclick="show('users')">Create User / Users</button>
+<button onclick="show('users')">Resellers</button>
+<button onclick="show('plans')">Plan Edit</button>
+<button onclick="show('settings')">Credit Settings</button>
+<button onclick="show('logs')">Logs</button>
+<button onclick="fetch('/api/logout').then(()=>location.href='/login')">Logout</button>
+</div>
+<div class="cards" id="dash"></div>
+<section id="users"><h3>Users / Resellers <span id="pool"></span></h3>
+<input id="nu" placeholder="Username"><input id="np" placeholder="Password">
+<input id="nc" type="number" placeholder="Credits" value="0">
+<select id="nr"><option value="user">User</option><option value="reseller">Reseller</option></select>
+<button onclick="createUser()">Create</button><div id="userList"></div></section>
+<section id="plans" style="display:none"><h3>Plans</h3>
+<input id="pn" placeholder="Plan name (Starter)"><input id="pc" type="number" placeholder="Credits">
+<button onclick="createPlan()">Save Plan</button><div id="planList"></div></section>
+<section id="settings" style="display:none"><h3>Credit Settings</h3>
+<label>Video 5s <input id="s5" type="number"></label><label>10s <input id="s10" type="number"></label>
+<label>15s <input id="s15" type="number"></label><label>Image <input id="si" type="number"></label>
+<button onclick="saveSettings()">Save</button></section>
+<section id="logs" style="display:none"><h3>Logs</h3><div id="logList"></div></section>
+<section><h3>Recent Activity</h3><div id="recent"></div></section>
+<script>
+const $=id=>document.getElementById(id);
+const api=async(u,m='GET',b)=>{const r=await fetch(u,{method:m,headers:{'content-type':'application/json'},body:b?JSON.stringify(b):undefined});return r.json()};
+function show(id){['users','plans','settings','logs'].forEach(x=>$(x).style.display=x===id?'block':'none');load()}
+async function load(){
+ const me=await api('/api/me'); if(me.role==='user'){location.href='/';return}
+ $('pool').textContent='(আমার pool: '+me.credits+')';
+ if(me.role==='admin'){const d=await api('/api/admin/dashboard');
+  $('dash').innerHTML=[['মোট ইউজার',d.users],['মোট রিসেলার',d.resellers],['ক্রেডিট দেওয়া',d.creditsGiven],['ক্রেডিট ব্যবহার',d.creditsUsed],
+  ['আজ Video/Image',d.today.video+'/'+d.today.image],['সপ্তাহ Video/Image',d.week.video+'/'+d.week.image],['মাস Video/Image',d.month.video+'/'+d.month.image]]
+  .map(x=>`<div class="card">${x[0]}<b>${x[1]}</b></div>`).join('');
+  $('recent').innerHTML='<table>'+d.recent.map(g=>`<tr><td>${g.username}</td><td>${g.mode}</td><td>${g.cost} cr</td><td>${g.status}</td><td>${new Date(g.at).toLocaleString()}</td></tr>`).join('')+'</table>';
+  const l=await api('/api/admin/credit-logs');
+  $('logList').innerHTML='<table>'+l.logs.map(t=>`<tr><td>${t.username}</td><td>${t.amount>0?'+':''}${t.amount}</td><td>${t.kind}</td><td>${t.actor||''}</td><td>${new Date(t.at).toLocaleString()}</td></tr>`).join('')+'</table>';
+ }
+ const u=await api('/api/admin/users');
+ $('userList').innerHTML='<table><tr><th>User</th><th>Role</th><th>Credits</th><th>Action</th></tr>'+u.users.map(x=>
+ `<tr><td>${x.username}${x.banned?' (banned)':''}</td><td>${x.role}</td><td>${x.credits}</td><td>
+ <button onclick="delta('${x.id}',100)">+100</button><button onclick="delta('${x.id}',-100)">-100</button>
+ <button onclick="ban('${x.id}',${x.banned?0:1})">${x.banned?'Unban':'Ban'}</button>
+ <button onclick="reset('${x.id}')">Password</button>
+ <button onclick="del('${x.id}')">Delete</button></td></tr>`).join('')+'</table>';
+ const p=await api('/api/admin/plans');
+ $('planList').innerHTML=p.plans.map(x=>`<div>${x.name} — ${x.credits} credits</div>`).join('');
+ const s=(await api('/api/admin/settings')).settings;
+ s5.value=s.video_5;s10.value=s.video_10;s15.value=s.video_15;si.value=s.image_cost;
+}
+async function createUser(){const d=await api('/api/admin/users','POST',{username:nu.value,password:np.value,credits:+nc.value,role:nr.value});alert(d.error||'Created');load()}
+async function delta(id,d){const r=await api('/api/admin/users/'+id,'PUT',{creditsDelta:d});alert(r.error||'OK');load()}
+async function ban(id,b){await api('/api/admin/users/'+id,'PUT',{banned:!!b});load()}
+async function reset(id){const p=prompt('New password');if(p)await api('/api/admin/users/'+id,'PUT',{password:p});load()}
+async function del(id){if(confirm('Delete?'))await api('/api/admin/users/'+id,'DELETE');load()}
+async function createPlan(){await api('/api/admin/plans','POST',{name:pn.value,credits:+pc.value});load()}
+async function saveSettings(){await api('/api/admin/settings','PUT',{video_5:+s5.value,video_10:+s10.value,video_15:+s15.value,image_cost:+si.value});alert('Saved');load()}
+load();
+</script></body></html>
