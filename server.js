@@ -701,8 +701,12 @@ async function executeOnServer(job, server) {
     await page.goto(app.url || "https://muse.ai/", { waitUntil: "domcontentloaded", timeout: 60000 });
     const box = page.locator('textarea, [contenteditable="true"]').last();
     await box.waitFor({ state: "visible", timeout: 60000 });
-    const before = await page.evaluate(() =>
-      [...document.querySelectorAll("video,img")].map((e) => e.currentSrc || e.src).filter(Boolean));
+    const mediaList = () => page.evaluate(() =>
+      [...document.querySelectorAll("video,img")].map((e) => ({
+        src: e.currentSrc || e.src,
+        w: e.naturalWidth || e.videoWidth || e.clientWidth || 0,
+      })).filter((m) => m.src && m.w >= 300 && !/icon|logo|avatar|emoji/i.test(m.src)));
+    const before = (await mediaList()).map((m) => m.src);
     const kind = job.mode === "video" ? "video" : "image";
     const instruction =
       `Generate a ${kind} for me. Prompt: ${job.prompt}. ` +
@@ -715,8 +719,7 @@ async function executeOnServer(job, server) {
     const deadline = Date.now() + 8 * 60 * 1000;
     while (Date.now() < deadline) {
       await page.waitForTimeout(5000);
-      const media = await page.evaluate(() =>
-        [...document.querySelectorAll("video,img")].map((e) => e.currentSrc || e.src).filter(Boolean));
+      const media = (await mediaList()).map((m) => m.src);
       const fresh = media.filter((u) => !before.includes(u) && /^https?:/.test(u));
       const wanted = job.mode === "video"
         ? fresh.filter((u) => /\.mp4|video/i.test(u))
