@@ -1005,7 +1005,7 @@ const server = http.createServer(async (req, res) => {
 });
 function sessionCookie(token) {
   const secure = process.env.COOKIE_SECURE === "true" ? "; Secure" : "";
-  return `portal_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 3600}${secure}`;
+  return `portal_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 3600}${secure}`;
 }
 
 // ---------- WebSocket: screencast + input ----------
@@ -1035,9 +1035,9 @@ wss.on("connection", async (ws, req) => {
             const shot = await cdp.send("Page.captureScreenshot", { format: "webp", quality: session.sharpQuality || 95 });
             broadcast(session, { type: "frame", data: shot.data, mime: "image/webp" });
           } catch { /* closed */ }
-        }, 350);
+        }, 600);
       });
-      session.vw = session.vw || 1280; session.vh = session.vh || 800; session.quality = session.quality || 75;
+      session.vw = session.vw || 1280; session.vh = session.vh || 800; session.quality = session.quality || 60;
       await cdp.send("Page.startScreencast", { format: "jpeg", quality: session.quality, everyNthFrame: 1, maxWidth: session.vw, maxHeight: session.vh });
     }
     ws.send(JSON.stringify({ type: "url", url: session.page.url() }));
@@ -1074,7 +1074,7 @@ wss.on("connection", async (ws, req) => {
           }
         }
       } else if (m.type === "quality") {
-        const modes = { auto: [75, 95], clear: [92, 98], smooth: [55, 90] };
+        const modes = { auto: [60, 92], clear: [92, 98], smooth: [45, 85] };
         const [q, sq] = modes[m.mode] || modes.auto;
         session.quality = q; session.sharpQuality = sq;
         if (session.cdp) {
