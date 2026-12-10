@@ -352,7 +352,7 @@ function connectWs(sessionId){
 }
 function sendResize(){
   const wrap=document.getElementById('screenWrap');
-  const w=Math.min(1920, Math.max(800, Math.round(wrap.clientWidth)));
+  const w=Math.min(1600, Math.max(800, Math.round(wrap.clientWidth)));
   const h=Math.min(1200, Math.max(500, Math.round(wrap.clientHeight)));
   send({type:'resize', w, h});
 }
