@@ -470,6 +470,8 @@ if(x.host!==location.host||x.pathname.startsWith("/proxy/")===false){var proto=l
 u=proto+"//"+location.host+PREFIX+x.pathname+x.search;}}catch(e){}
 return p?new OW(u,p):new OW(u)};window.WebSocket.prototype=OW.prototype;
 ["pushState","replaceState"].forEach(function(k){var orig=history[k];history[k]=function(s,t,u){if(u)u=rw(String(u));return orig.call(this,s,t,u)}});
+var _open=window.open;window.open=function(u){try{var x=new URL(u,location.href);if(x.hostname==="accounts.google.com"){x.searchParams.set("continue",APPURL);u="/proxy/"+APPID+"/@accounts.google.com"+x.pathname+x.search;}}catch(err){}return _open.call(window,u)};
+document.addEventListener("click",function(e){var t=e.target.closest&&e.target.closest("button,a");if(t&&/create with google flow|sign in with google/i.test(t.textContent||"")){e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();location.href="/proxy/"+APPID+"/@accounts.google.com/ServiceLogin?continue="+encodeURIComponent(APPURL);return;}},true);
 document.addEventListener("click",function(e){var a=e.target.closest&&e.target.closest("a[href]");if(!a)return;
 var h=a.getAttribute("href");if(!h)return;
 try{var x=new URL(h,location.href);
