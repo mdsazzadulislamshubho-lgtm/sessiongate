@@ -419,6 +419,17 @@ function rewriteProxyUrl(raw, app, currentHost) {
     const u = new URL(raw, `${appUrl.protocol}//${currentHost || appUrl.hostname}`);
     if (!["http:", "https:"].includes(u.protocol)) return raw;
     if (!hostAllowed(app, u.hostname)) return raw; // external links stay external
+    // OAuth/login continue params must point at the REAL target URL, not the
+    // proxy URL (Google returns Error 400 for a foreign continue domain).
+    for (const key of ["continue","redirect_uri","redirect","next","returnUrl","return_url"]) {
+      const v = u.searchParams.get(key);
+      if (v && v.includes(`/proxy/${app.id}/`)) {
+        const rest = v.split(`/proxy/${app.id}/`)[1] || "";
+        const hm = rest.match(/^@([^/]+)(\/.*)?$/);
+        const orig = hm ? `https://${hm[1]}${hm[2] || "/"}` : new URL("/" + rest, appUrl.origin).toString();
+        u.searchParams.set(key, orig);
+      }
+    }
     return proxyPrefix(app.id, u.hostname, app) + u.pathname + u.search + u.hash;
   } catch { return raw; }
 }
@@ -444,7 +455,7 @@ fetch(location.origin+"/api/admin/apps/${app.id}/save-proxy",{method:"POST",head
 bar.appendChild(btn);document.body.appendChild(bar);});</script>`;
   }
   return banner + `<script>(function(){
-var PREFIX=${JSON.stringify(prefix)},APPID=${JSON.stringify(app.id)};
+var PREFIX=${JSON.stringify(prefix)},APPID=${JSON.stringify(app.id)},APPURL=${JSON.stringify(app.url)};
 try{var seed=${JSON.stringify(seed)};var flag="sg-seeded-"+APPID;
 if(seed.length&&!sessionStorage.getItem(flag)){seed.forEach(function(i){try{localStorage.setItem(i.name,i.value)}catch(e){}});sessionStorage.setItem(flag,"1");}}catch(e){}
 function rw(u){try{if(typeof u!=="string")return u;
@@ -460,7 +471,11 @@ u=proto+"//"+location.host+PREFIX+x.pathname+x.search;}}catch(e){}
 return p?new OW(u,p):new OW(u)};window.WebSocket.prototype=OW.prototype;
 ["pushState","replaceState"].forEach(function(k){var orig=history[k];history[k]=function(s,t,u){if(u)u=rw(String(u));return orig.call(this,s,t,u)}});
 document.addEventListener("click",function(e){var a=e.target.closest&&e.target.closest("a[href]");if(!a)return;
-var h=a.getAttribute("href");if(h&&h.startsWith("/")&&!h.startsWith("/proxy/"))a.setAttribute("href",PREFIX+h);},true);
+var h=a.getAttribute("href");if(!h)return;
+try{var x=new URL(h,location.href);
+if(x.hostname==="accounts.google.com"){["continue","redirect_uri","redirect","next"].forEach(function(k){var v=x.searchParams.get(k);if(v&&v.indexOf("/proxy/")>-1)x.searchParams.set(k,APPURL);});
+a.setAttribute("href","/proxy/"+APPID+"/@accounts.google.com"+x.pathname+x.search+x.hash);return;}}catch(err){}
+if(h.startsWith("/")&&!h.startsWith("/proxy/"))a.setAttribute("href",PREFIX+h);},true);
 })();</script>`;
 }
 async function handleProxy(req, res, url) {
