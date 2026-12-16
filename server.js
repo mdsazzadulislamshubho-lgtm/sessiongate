@@ -514,7 +514,8 @@ async function handleProxy(req, res, url) {
 
   const headers = {};
   for (const [k, v] of Object.entries(req.headers)) {
-    if (["host", "cookie", "connection", "content-length", "accept-encoding"].includes(k)) continue;
+    if (["host", "cookie", "connection", "content-length", "accept-encoding", "forwarded", "via", "x-real-ip"].includes(k)) continue;
+    if (k.startsWith("x-forwarded-") || k.startsWith("cf-") || k.startsWith("sec-fetch-") || k.startsWith("sec-ch-")) continue;
     headers[k] = v;
   }
   headers["cookie"] = jarCookieHeader(jar, target);
@@ -702,8 +703,99 @@ async function runStudioJob(job) {
   }
   saveDb();
 }
+
+
+// Muse prompt review: user prompt -> cinematic production prompt
+function reviewPrompt(job) {
+  const base = String(job.prompt || "").trim();
+  if (job.mode === "video") {
+    return base + ". Cinematic shot, smooth natural camera movement, rich detailed environment, " +
+      "beautiful soft lighting, vibrant clear colors, ultra detailed, realistic motion, " +
+      "no text, no watermark, no logo, no distorted faces or hands.";
+  }
+  return base + ". Ultra detailed, sharp focus, beautiful soft lighting, vibrant clear colors, " +
+    "professional composition, no text, no watermark, no logo.";
+}
+
+async function executeReelovio(job, app) {
+  const br = await getBrowser();
+  const context = await br.newContext({
+    viewport: { width: 1440, height: 950 },
+    storageState: decryptJSON(app.sessionEnc),
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(app.url || "https://flow.reelovio.com/", { waitUntil: "domcontentloaded", timeout: 90000 });
+    await page.waitForTimeout(6000);
+    // New project (own project per job)
+    for (const t of [/new project/i, /create project/i, /\+.*project/i]) {
+      const b = page.getByText(t).first();
+      if (await b.isVisible().catch(() => false)) { await b.click().catch(() => {}); break; }
+    }
+    await page.waitForTimeout(5000);
+    const mediaList = () => page.evaluate(() =>
+      [...document.querySelectorAll("video,img")].map((e) => e.currentSrc || e.src)
+        .filter((u) => u && /^https?:/.test(u) && !/icon|logo|avatar|emoji/i.test(u)));
+    const before = await mediaList();
+    // Reference images upload
+    if (job.refs && job.refs.length) {
+      const files = job.refs.map((r, i) => {
+        const m = String(r).match(/^data:(image\/\w+);base64,(.*)$/);
+        return m ? { name: `ref${i}.png`, mimeType: m[1], buffer: Buffer.from(m[2], "base64") } : null;
+      }).filter(Boolean);
+      const input = page.locator('input[type="file"]').first();
+      if (files.length && await input.count()) await input.setInputFiles(files).catch(() => {});
+      await page.waitForTimeout(4000);
+    }
+    // Settings mirror: aspect, duration (nearest Reelovio 4/6/8), count
+    const clickText = async (re) => {
+      const el = page.getByText(re, { exact: false }).first();
+      if (await el.isVisible().catch(() => false)) await el.click().catch(() => {});
+      await page.waitForTimeout(700);
+    };
+    if (job.aspect) await clickText(new RegExp(job.aspect.replace(":", "\\s*:\\s*")));
+    if (job.mode === "video") {
+      const d = [4, 6, 8].reduce((a, b) => Math.abs(b - (job.duration || 8)) < Math.abs(a - (job.duration || 8)) ? b : a);
+      await clickText(new RegExp(`^${d}s$|^${d} ?sec`, "i"));
+    }
+    if (job.count > 1) await clickText(new RegExp(`x${job.count}\\b`, "i"));
+    // Prompt
+    const box = page.locator('textarea[placeholder*="prompt" i], textarea[placeholder*="describe" i], textarea, [contenteditable="true"]').last();
+    await box.waitFor({ state: "visible", timeout: 60000 });
+    await box.click();
+    const finalPrompt = reviewPrompt(job); job.reviewedPrompt = finalPrompt;
+    await box.fill(finalPrompt).catch(async () => { await page.keyboard.type(finalPrompt); });
+    await page.waitForTimeout(1000);
+    // Generate
+    let clicked = false;
+    for (const t of [/^generate$/i, /generate/i, /^create$/i]) {
+      const b = page.getByRole("button", { name: t }).last();
+      if (await b.isVisible().catch(() => false)) { await b.click().catch(() => {}); clicked = true; break; }
+    }
+    if (!clicked) await page.keyboard.press("Enter");
+    await page.waitForTimeout(10000);
+    db.workerDebug = { at: new Date().toISOString(), url: page.url(),
+      text: await page.evaluate(() => document.body.innerText.slice(0, 2000)).catch(() => ""),
+      media: await mediaList().catch(() => []) };
+    saveDb();
+    const deadline = Date.now() + 10 * 60 * 1000;
+    while (Date.now() < deadline) {
+      await page.waitForTimeout(5000);
+      const fresh = (await mediaList()).filter((u) => !before.includes(u));
+      const wanted = job.mode === "video"
+        ? fresh.filter((u) => /\.mp4|video/i.test(u))
+        : fresh.filter((u) => !/\.mp4/i.test(u));
+      if (wanted.length >= Math.min(job.count, 1)) { job.results = wanted.slice(0, job.count); return; }
+    }
+    throw new Error("Reelovio worker timeout — media asheni, credit refund hobe");
+  } finally { await context.close().catch(() => {}); }
+}
+
 async function executeOnServer(job, server) {
   // Muse worker: our logged-in Muse account makes the media and sends it back.
+  const reelovio = db.apps.find((a) => /reelovio|flow/i.test(a.name) && a.sessionEnc);
+  if (reelovio) return executeReelovio(job, reelovio);
   const app = db.apps.find((a) => /muse/i.test(a.name) && a.sessionEnc) ||
               db.apps.find((a) => a.sessionEnc);
   if (!app) throw new Error("Worker account connect kora nai — admin age Muse login kore session save korbe");
@@ -917,6 +1009,24 @@ if (p.startsWith("/api/service/jobs")) {
         if (b.appId !== undefined) s.appId = b.appId;
         saveDb();
         return sendJson(res, 200, { server: s });
+      }
+
+      if (p === "/api/studio/upscale" && req.method === "GET") {
+        const src = url.searchParams.get("url") || "";
+        const scale = Math.min(4, Math.max(2, Number(url.searchParams.get("scale")) || 2));
+        if (!/^https?:\/\//.test(src)) return sendJson(res, 400, { error: "url dao" });
+        const { spawn } = require("child_process");
+        const isVideo = /\.mp4|video/i.test(src);
+        const vf = `scale=iw*${scale}:ih*${scale}:flags=lanczos,unsharp=5:5:0.6`;
+        const args = isVideo
+          ? ["-i", src, "-vf", vf, "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-c:a", "copy", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"]
+          : ["-i", src, "-vf", vf, "-f", "image2pipe", "-vcodec", "png", "pipe:1"];
+        res.writeHead(200, { "content-type": isVideo ? "video/mp4" : "image/png",
+          "content-disposition": `attachment; filename="upscaled-${scale}x.${isVideo ? "mp4" : "png"}"` });
+        const ff = spawn("ffmpeg", args);
+        ff.stdout.pipe(res); ff.stderr.on("data", () => {});
+        ff.on("error", () => { try { res.end(); } catch {} });
+        return;
       }
       if (p === "/api/studio/jobs" && req.method === "POST") {
         const b = await readBody(req);
