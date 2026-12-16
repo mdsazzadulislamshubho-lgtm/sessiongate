@@ -764,7 +764,7 @@ async function executeReelovio(job, app) {
     const box = page.locator('textarea[placeholder*="prompt" i], textarea[placeholder*="describe" i], textarea, [contenteditable="true"]').last();
     await box.waitFor({ state: "visible", timeout: 60000 });
     await box.click();
-    const finalPrompt = reviewPrompt(job); job.reviewedPrompt = finalPrompt;
+    const finalPrompt = job.prompt; // direct form, no sajano
     await box.fill(finalPrompt).catch(async () => { await page.keyboard.type(finalPrompt); });
     await page.waitForTimeout(1000);
     // Generate
