@@ -705,17 +705,6 @@ async function runStudioJob(job) {
 }
 
 
-// Muse prompt review: user prompt -> cinematic production prompt
-function reviewPrompt(job) {
-  const base = String(job.prompt || "").trim();
-  if (job.mode === "video") {
-    return base + ". Cinematic shot, smooth natural camera movement, rich detailed environment, " +
-      "beautiful soft lighting, vibrant clear colors, ultra detailed, realistic motion, " +
-      "no text, no watermark, no logo, no distorted faces or hands.";
-  }
-  return base + ". Ultra detailed, sharp focus, beautiful soft lighting, vibrant clear colors, " +
-    "professional composition, no text, no watermark, no logo.";
-}
 
 async function executeReelovio(job, app) {
   const br = await getBrowser();
@@ -755,6 +744,7 @@ async function executeReelovio(job, app) {
       await page.waitForTimeout(700);
     };
     if (job.aspect) await clickText(new RegExp(job.aspect.replace(":", "\\s*:\\s*")));
+    if (job.resolution) await clickText(new RegExp("^" + String(job.resolution).replace("p", "\\s*p") + "$", "i"));
     if (job.mode === "video") {
       const d = [4, 6, 8].reduce((a, b) => Math.abs(b - (job.duration || 8)) < Math.abs(a - (job.duration || 8)) ? b : a);
       await clickText(new RegExp(`^${d}s$|^${d} ?sec`, "i"));
@@ -794,7 +784,7 @@ async function executeReelovio(job, app) {
 
 async function executeOnServer(job, server) {
   // Muse worker: our logged-in Muse account makes the media and sends it back.
-  const reelovio = db.apps.find((a) => /reelovio|flow/i.test(a.name) && a.sessionEnc);
+  const reelovio = db.apps.find((a) => /reelovio/i.test(a.name) && a.sessionEnc);
   if (reelovio) return executeReelovio(job, reelovio);
   const app = db.apps.find((a) => /muse/i.test(a.name) && a.sessionEnc) ||
               db.apps.find((a) => a.sessionEnc);
@@ -1326,6 +1316,33 @@ if (p.startsWith("/api/service/jobs")) {
       return sendJson(res, 404, { error: "Not found" });
     }
 
+    
+const STUDIO_UPSCALE_SCRIPT = `<script>
+(function(){
+  function addBar(img){
+    var src = img.currentSrc || img.src || "";
+    if(!/^https?:/.test(src) || img.dataset.sgBar) return;
+    img.dataset.sgBar = "1";
+    var wrap = img.parentElement; if(!wrap) return;
+    if(/\.mp4(\?|$)|video/i.test(src)){
+      var v=document.createElement("video"); v.src=src; v.controls=true; v.playsInline=true;
+      v.className=img.className; img.replaceWith(v);
+    }
+    var bar=document.createElement("div");
+    bar.style.cssText="position:absolute;left:8px;bottom:8px;z-index:30;display:flex;gap:6px";
+    [["Download",src],["Upscale 2x","/api/studio/upscale?scale=2&url="+encodeURIComponent(src)],["Upscale 4x","/api/studio/upscale?scale=4&url="+encodeURIComponent(src)]].forEach(function(x){
+      var a=document.createElement("a"); a.textContent=x[0]; a.href=x[1]; a.download="";
+      a.style.cssText="background:rgba(0,0,0,.8);color:#fff;font-size:11px;padding:5px 9px;border-radius:999px;border:1px solid rgba(255,255,255,.25);text-decoration:none";
+      bar.appendChild(a);
+    });
+    wrap.appendChild(bar);
+  }
+  function scan(){ document.querySelectorAll("img").forEach(addBar); }
+  new MutationObserver(scan).observe(document.body,{childList:true,subtree:true});
+  scan();
+})();
+</script>`;
+
     // static files
     if ((p === "/studio" || p === "/studio.html") && !auth) {
       res.writeHead(302, { location: "/" }); return res.end();
@@ -1336,6 +1353,9 @@ if (p.startsWith("/api/service/jobs")) {
       if (err) { res.writeHead(404); return res.end("not found"); }
       const type = filePath.endsWith(".html") ? "text/html" : filePath.endsWith(".js") ? "text/javascript" : filePath.endsWith(".css") ? "text/css" : "application/octet-stream";
       res.writeHead(200, { "content-type": type + "; charset=utf-8" });
+      if (filePath.endsWith("studio.html")) {
+        return res.end(data.toString().replace("</body>", STUDIO_UPSCALE_SCRIPT + "</body>"));
+      }
       res.end(data);
     });
   } catch (e) {
