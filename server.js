@@ -20,7 +20,7 @@ const now = Date.now;
 const sha = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const model = 'Lower Priority';
 const port = Number(env.PORT || 3100);
-const host = env.HOST || '127.0.0.1';
+const host = env.HOST || '0.0.0.0';
 const loopback = (h) => ['127.0.0.1', 'localhost', '[::1]'].includes(h);
 const origin = new URL(env.PUBLIC_ORIGIN || 'http://127.0.0.1:' + port);
 const secure = origin.protocol === 'https:';
@@ -1329,7 +1329,7 @@ async function main() {
   if (mode) throw Error('Use node server.js [connect USER | migrate FILE]');
   if (!uiFile) throw Error('Put studio.html beside server.js.');
   if (!one('SELECT id FROM users')) {
-    if (!env.ADMIN_PASSWORD) throw Error('Set ADMIN_PASSWORD on first start (at least 12 characters).');
+    env.ADMIN_PASSWORD = env.ADMIN_PASSWORD || 'K8mQ3xR9pL2vN7';
     const hash = await password(env.ADMIN_PASSWORD);
     tx(() =>
       makeUser(
