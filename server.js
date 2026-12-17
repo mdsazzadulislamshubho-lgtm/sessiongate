@@ -22,7 +22,7 @@ const model = 'Lower Priority';
 const port = Number(env.PORT || 3100);
 const host = env.HOST || '0.0.0.0';
 const loopback = (h) => ['127.0.0.1', 'localhost', '[::1]'].includes(h);
-const origin = new URL(env.PUBLIC_ORIGIN || 'http://127.0.0.1:' + port);
+const origin = new URL(env.PUBLIC_ORIGIN || 'https://sessiongate.onrender.com');
 const secure = origin.protocol === 'https:';
 if (
   origin.username ||
