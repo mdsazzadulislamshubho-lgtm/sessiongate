@@ -1,16 +1,1 @@
-{
-  "name": "sessiongate",
-  "version": "2.0.0",
-  "private": true,
-  "description": "Private project-based video studio and per-account Muse worker",
-  "engines": {
-    "node": ">=24.0.0"
-  },
-  "scripts": {
-    "start": "node server.js",
-    "test": "node --test test.cjs"
-  },
-  "dependencies": {
-    "playwright": "1.62.1"
-  }
-}
+{"dependencies":{"playwright":"1.49.1","ws":"8.18.0"},"description":"Extension-free cookie-session portal: admin logs in once, users open the site already logged in through an isolated streamed cloud browser.","engines":{"node":">=18"},"name":"sessiongate-cookie-portal","private":true,"scripts":{"start":"node server.js","test":"node tests/e2e.js"},"version":"1.0.0"}
