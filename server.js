@@ -433,7 +433,7 @@ function rewriteProxyUrl(raw, app, currentHost) {
     return proxyPrefix(app.id, u.hostname, app) + u.pathname + u.search + u.hash;
   } catch { return raw; }
 }
-function proxyInjectScript(app, jar, currentHost, isAdmin) {
+function proxyInjectScript(app, jar, currentHost, isAdmin, username) {
   const prefix = proxyPrefix(app.id, currentHost, app);
   const appHost = new URL(app.url).hostname;
   const seed = (jar.origins || []).filter((o) => {
@@ -454,7 +454,7 @@ fetch(location.origin+"/api/admin/apps/${app.id}/save-proxy",{method:"POST",head
 .catch(function(e){btn.textContent="⚠️ "+e.message});};
 bar.appendChild(btn);document.body.appendChild(bar);});</script>`;
   }
-  var hideUI = isAdmin ? "" : `<script>(function(){
+  var hideUI = isAdmin ? "" : `<script>window.__sgMine=${JSON.stringify(((db.userProjects||{})[username])||[])};</script><script>(function(){
 function clean(){
  document.querySelectorAll("button,a,div,span,li").forEach(function(el){
   var t=(el.textContent||"").trim();
@@ -462,7 +462,10 @@ function clean(){
   if(/credits?|upgrade|subscribe|billing/i.test(t))el.style.display="none";
   if(/omni|veo 3|nano banana|fast|quality/i.test(t)&&!/lower priority/i.test(t)&&el.children.length<3)el.style.display="none";
  });
- document.querySelectorAll('a[href*="/project/"],a[href*="projects"]').forEach(function(a){a.style.display="none";});
+ var mine=window.__sgMine||[];
+ document.querySelectorAll('a[href*="/project/"]').forEach(function(a){var m=a.href.match(/project\/([A-Za-z0-9_-]+)/);if(m&&mine.indexOf(m[1])<0)a.style.display="none";});
+ var cur=location.pathname.match(/project\/([A-Za-z0-9_-]+)/);
+ if(cur&&mine.indexOf(cur[1])<0){mine.push(cur[1]);window.__sgMine=mine;fetch(location.origin+"/api/my-project",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({project:cur[1]})}).catch(function(){});}
 }
 new MutationObserver(clean).observe(document.documentElement,{childList:true,subtree:true});
 window.addEventListener("load",clean);setInterval(clean,1500);
@@ -567,7 +570,7 @@ async function handleProxy(req, res, url) {
     if (ctype.includes("text/html")) {
       text = text.replace(/(href|src|action)=("|')(\/[^"']*)\2/g, (all, attr, q, val) => `${attr}=${q}${rewriteProxyUrl(val, app, targetHost)}${q}`);
       text = text.replace(/(href|src|action)=("|')(https?:\/\/[^"']+)\2/g, (all, attr, q, val) => `${attr}=${q}${rewriteProxyUrl(val, app, targetHost)}${q}`);
-      const script = proxyInjectScript(app, jar, targetHost, auth.role === 'admin');
+      const script = proxyInjectScript(app, jar, targetHost, auth.role === 'admin', auth.username);
       text = text.includes("</head>") ? text.replace("</head>", script + "</head>") : script + text;
     } else if (ctype.includes("text/css")) {
       text = text.replace(/url\((\/[^)]+)\)/g, (all, val) => `url(${rewriteProxyUrl(val.replace(/["']/g, ""), app, targetHost)})`);
@@ -896,6 +899,13 @@ const server = http.createServer(async (req, res) => {
 
     if (p === "/api/health") return sendJson(res, 200, { ok: true, liveSessions: liveSessions.size, maxSessions: MAX_SESSIONS });
 
+    if (p === "/api/my-project" && req.method === "POST") {
+      const auth = authFromReq(req); if (!auth) return sendJson(res, 401, { error: "login" });
+      const b = await readBody(req); db.userProjects = db.userProjects || {};
+      const list = db.userProjects[auth.username] = db.userProjects[auth.username] || [];
+      if (b.project && !list.includes(b.project)) list.push(String(b.project).slice(0, 80));
+      saveDb(); return sendJson(res, 200, { ok: true, mine: list });
+    }
     if (p === "/api/me") {
       const auth = authFromReq(req);
       return sendJson(res, 200, {
