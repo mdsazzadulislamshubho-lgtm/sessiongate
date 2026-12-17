@@ -1,0 +1,2060 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#111215" />
+    <title>SessionGate · Video studio</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='10' fill='%23ffd16e'/%3E%3Cpath fill='%23111215' d='M10 8L28 18 10 28Z'/%3E%3C/svg%3E"
+    />
+    <style nonce="SG_NONCE">
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      :root {
+        color-scheme: dark;
+        --base: #101114;
+        --panel: #191a1e;
+        --line: #2c2e34;
+        --muted: #a5a6b1;
+        --gold: #ffcf70;
+        --ink: #141415;
+        --red: #ffaca5;
+        --green: #7bd6aa;
+      }
+      body {
+        margin: 0;
+        background: var(--base);
+        color: #f4f4f6;
+        font:
+          14px/1.5 Inter,
+          -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          Arial,
+          sans-serif;
+      }
+      button,
+      input,
+      select,
+      textarea,
+      a {
+        font: inherit;
+        color: inherit;
+      }
+      button,
+      a,
+      select {
+        cursor: pointer;
+      }
+      button,
+      a {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        text-decoration: none;
+        font-weight: 550;
+        transition: 0.16s;
+        background: none;
+        border: 0;
+        white-space: nowrap;
+        padding: 0;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      svg {
+        display: block;
+        flex: none;
+      }
+      .i {
+        width: 18px;
+        height: 18px;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        fill: none;
+      }
+      :focus-visible {
+        outline: 2px solid var(--gold);
+        outline-offset: 3px;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(24px, 3vw, 33px);
+        letter-spacing: -1.1px;
+        line-height: 1.25;
+        overflow-wrap: anywhere;
+      }
+      h2 {
+        font-size: 18px;
+        letter-spacing: -0.4px;
+      }
+      h3 {
+        font-size: 15px;
+      }
+      p,
+      .muted,
+      small {
+        color: var(--muted);
+      }
+      small,
+      .small {
+        font-size: 12px;
+      }
+      b,
+      strong {
+        font-weight: 600;
+      }
+      .row,
+      .spread,
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      .spread {
+        justify-content: space-between;
+      }
+      .wrap {
+        flex-wrap: wrap;
+      }
+      .stack {
+        display: grid;
+        gap: 17px;
+      }
+      .grow {
+        flex: 1;
+        min-width: 0;
+      }
+      .tight {
+        gap: 7px;
+      }
+      .brand {
+        font-size: 19px;
+        font-weight: 700;
+        letter-spacing: -0.75px;
+        gap: 10px;
+      }
+      .brand svg {
+        width: 32px;
+        height: 32px;
+      }
+      .btn,
+      .icon {
+        min-height: 38px;
+        border: 1px solid #393b42;
+        border-radius: 10px;
+        padding: 8px 14px;
+        background: #202126;
+        font-size: 13px;
+        font-weight: 550;
+      }
+      .icon {
+        width: 36px;
+        height: 36px;
+        min-height: 36px;
+        padding: 0;
+        border-color: transparent;
+        background: none;
+        color: #bdbec7;
+        flex: none;
+      }
+      .btn:hover:not(:disabled),
+      .icon:hover:not(:disabled) {
+        background: #303138;
+        color: white;
+      }
+      .primary {
+        background: var(--gold);
+        color: var(--ink);
+        border-color: transparent;
+        font-weight: 650;
+      }
+      .primary:hover:not(:disabled) {
+        background: #ffdb92;
+        color: #151518;
+        box-shadow: 0 4px 24px #ffca4512;
+      }
+      .danger {
+        color: var(--red);
+      }
+      .plain {
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .plain:hover {
+        color: white;
+      }
+      label {
+        display: grid;
+        gap: 7px;
+        color: #d5d6df;
+        font-size: 13px;
+        font-weight: 500;
+      }
+      input,
+      select,
+      textarea {
+        background: #141519;
+        padding: 11px 13px;
+        border-radius: 9px;
+        border: 1px solid #36383f;
+        min-width: 0;
+        width: 100%;
+        font-size: 14px;
+        color: #f6f6f8;
+      }
+      input::placeholder,
+      textarea::placeholder {
+        color: #888b98;
+      }
+      input[type='checkbox'] {
+        width: 16px;
+        accent-color: var(--gold);
+        margin: 0;
+      }
+      input:focus,
+      select:focus,
+      textarea:focus {
+        outline: 0;
+        border-color: var(--gold);
+      }
+      .eyebrow {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 1.7px;
+        color: var(--muted);
+        font-weight: 650;
+      }
+      #auth {
+        min-height: 100dvh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: radial-gradient(ellipse at 20% 25%, #282326, transparent 55%), #0e0f12;
+      }
+      .signin {
+        display: grid;
+        grid-template-columns: 1.08fr 1fr;
+        width: min(990px, 100%);
+        background: #17181c;
+        border: 1px solid #34353c;
+        border-radius: 24px;
+        overflow: hidden;
+        box-shadow: 0 30px 100px #0005;
+      }
+      .cover {
+        position: relative;
+        overflow: hidden;
+        min-height: 594px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 32px;
+      }
+      #poster,
+      .cover:after {
+        position: absolute;
+        inset: 0;
+      }
+      .cover:after {
+        content: '';
+        background: linear-gradient(#1713237d, transparent 26%, transparent 62%, #0f1015bd);
+      }
+      .cover > div:not(#poster) {
+        z-index: 1;
+      }
+      .art {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      .cut {
+        letter-spacing: 1.7px;
+        font:
+          11px ui-monospace,
+          monospace;
+        color: white;
+      }
+      .signin form {
+        padding: 52px clamp(34px, 5vw, 68px);
+        align-self: center;
+        gap: 22px;
+      }
+      .signin h1 {
+        margin-bottom: 6px;
+        font-size: 31px;
+      }
+      .signin input:not([type='checkbox']) {
+        height: 46px;
+        background: #121317;
+      }
+      .signin .btn {
+        min-height: 46px;
+        font-size: 15px;
+      }
+      .signin .row {
+        font-size: 12px;
+        gap: 9px;
+      }
+      #error {
+        color: var(--red);
+        font-size: 13px;
+      }
+      .signin .brand {
+        display: none;
+      }
+      .signin .cover .brand {
+        display: flex;
+        font-size: 21px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 0 26px;
+        height: 70px;
+        border-bottom: 1px solid var(--line);
+        background: #141519;
+        position: sticky;
+        top: 0;
+        z-index: 4;
+      }
+      .avatar {
+        justify-content: center;
+        width: 34px;
+        height: 34px;
+        border: 1px solid #42434a;
+        background: #303138;
+        color: var(--gold);
+        font-size: 14px;
+        border-radius: 50%;
+      }
+      #who {
+        font-size: 13px;
+        max-width: 145px;
+        text-overflow: ellipsis;
+        overflow: hidden;
+      }
+      .divider {
+        height: 22px;
+        width: 1px;
+        background: var(--line);
+        margin: 0 6px;
+      }
+      #desk {
+        display: grid;
+        grid-template-columns: 248px minmax(0, 1fr);
+        min-height: calc(100dvh - 70px);
+      }
+      aside {
+        position: sticky;
+        top: 70px;
+        height: calc(100dvh - 70px);
+        padding: 25px 16px 18px;
+        border-right: 1px solid var(--line);
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+        background: #141519;
+      }
+      aside .eyebrow {
+        padding: 0 8px;
+      }
+      #search {
+        background: transparent;
+        padding: 9px 12px;
+        font-size: 13px;
+        border-color: #32343b;
+      }
+      #projects {
+        flex: 1;
+        overflow: auto;
+        scrollbar-width: thin;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+      #projects button {
+        padding: 11px 12px;
+        justify-content: start;
+        gap: 10px;
+        text-align: left;
+        color: #b6b7c1;
+        font-size: 13px;
+        border-radius: 9px;
+        font-weight: 450;
+      }
+      #projects button span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        flex: 1;
+      }
+      #projects .selected,
+      #projects button:hover {
+        background: #25262c;
+        color: #fff;
+      }
+      #projects .selected .i {
+        color: var(--gold);
+      }
+      aside footer {
+        border-top: 1px solid var(--line);
+        padding: 19px 6px 0;
+      }
+      aside footer a {
+        justify-content: space-between;
+        width: 100%;
+      }
+      main,
+      #manage {
+        min-width: 0;
+        width: 100%;
+        margin: 0 auto;
+        max-width: 1190px;
+        padding: 36px clamp(24px, 4.5vw, 72px) 70px;
+      }
+      #workspace {
+        display: grid;
+        gap: 26px;
+        grid-template-columns: minmax(0, 1fr);
+      }
+      #heading {
+        gap: 5px;
+      }
+      #title {
+        overflow-wrap: anywhere;
+        max-width: 100%;
+      }
+      #composer {
+        border-radius: 19px;
+        padding: 18px 21px 19px;
+        background: linear-gradient(115deg, #1f2026, #1b1c21);
+        border: 1px solid #383940;
+        box-shadow: 0 12px 25px #0002;
+      }
+      #composer:focus-within {
+        border-color: #817155;
+      }
+      #composer textarea {
+        font-size: 17px;
+        line-height: 1.55;
+        resize: vertical;
+        min-height: 100px;
+        max-height: 340px;
+        padding: 18px 0 0;
+        background: none;
+        border: 0;
+      }
+      #composer .tag {
+        color: var(--gold);
+        font-size: 13px;
+        gap: 8px;
+        font-weight: 550;
+      }
+      #composer .bottom {
+        border-top: 1px solid #34353c;
+        padding-top: 16px;
+        margin-top: 10px;
+        gap: 12px;
+      }
+      #composer select,
+      .constant {
+        width: auto;
+        min-height: 35px;
+        border: 1px solid #3d3e45;
+        background: #26272d;
+        padding: 6px 10px;
+        border-radius: 9px;
+        font-size: 13px;
+      }
+      .constant {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .constant .i {
+        width: 14px;
+        height: 14px;
+        color: var(--muted);
+      }
+      #generate {
+        padding: 10px 18px;
+        font-size: 14px;
+      }
+      .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #858693;
+        display: inline-block;
+      }
+      .dot.lit {
+        background: var(--green);
+        box-shadow: 0 0 0 4px #7bd6aa10;
+      }
+      #notice {
+        display: flex;
+        gap: 8px;
+        align-items: start;
+        margin-top: -13px;
+        color: #aeafba;
+        font-size: 13px;
+      }
+      #notice .i {
+        width: 16px;
+        margin-top: 1px;
+      }
+      .tabs {
+        display: flex;
+        gap: 6px;
+      }
+      .tabs button {
+        color: var(--muted);
+        padding: 6px 12px;
+        border-radius: 8px;
+        font-size: 13px;
+      }
+      .tabs button.on {
+        color: white;
+        background: #2b2c32;
+      }
+      #gallery,
+      #examples {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 17px;
+      }
+      #gallery:empty {
+        display: none;
+      }
+      #examples button {
+        display: block;
+        border-radius: 13px;
+        overflow: hidden;
+        background: var(--panel);
+        text-align: left;
+        border: 1px solid #33343b;
+        white-space: normal;
+      }
+      #examples button:hover {
+        border-color: #b59964;
+        transform: translateY(-2px);
+      }
+      #examples button .art {
+        aspect-ratio: 1.9;
+        height: auto;
+      }
+      #examples .spread {
+        font-size: 13px;
+        padding: 14px 15px;
+      }
+      #examples .i {
+        width: 16px;
+        color: var(--muted);
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid #303138;
+        overflow: hidden;
+        border-radius: 14px;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      .card video,
+      .pending {
+        width: 100%;
+        aspect-ratio: 16/10;
+        background: #090a0c;
+        display: block;
+        object-fit: contain;
+      }
+      .pending {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        gap: 12px;
+        background: radial-gradient(circle at 50% 100%, #2f2e31, #17181e);
+        font-size: 14px;
+        padding: 15px;
+        text-align: center;
+      }
+      .pending .i {
+        width: 27px;
+        height: 27px;
+        color: var(--gold);
+      }
+      .spin {
+        animation: spin 1.4s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      .info {
+        padding: 14px 15px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        flex: 1;
+      }
+      .info p {
+        font-size: 13px;
+        overflow-wrap: anywhere;
+        display: -webkit-box;
+        -webkit-line-clamp: 3;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        color: #e4e4e9;
+      }
+      .info .actions {
+        margin-top: auto;
+        padding-top: 6px;
+        gap: 5px;
+      }
+      .actions .btn {
+        font-size: 12px;
+        padding: 6px 10px;
+        min-height: 32px;
+      }
+      .actions .i {
+        width: 15px;
+      }
+      .empty {
+        grid-column: 1/-1;
+        text-align: center;
+        border: 1px dashed #3b3c43;
+        border-radius: 16px;
+        padding: 52px 20px;
+      }
+      dialog {
+        background: #1b1c21;
+        border-radius: 18px;
+        border: 1px solid #3a3b42;
+        padding: 23px;
+        width: min(430px, 92vw);
+        color: inherit;
+        box-shadow: 0 30px 130px #0007;
+      }
+      dialog::backdrop {
+        background: #06070bc7;
+        backdrop-filter: blur(5px);
+      }
+      #modalForm {
+        margin-top: 16px;
+      }
+      #modalForm .btn {
+        min-height: 42px;
+      }
+      #toast {
+        position: fixed;
+        bottom: 24px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: #f3f3f6;
+        color: #111217;
+        border-radius: 12px;
+        padding: 13px 20px;
+        font-weight: 550;
+        box-shadow: 0 16px 48px #0005;
+        z-index: 10;
+        width: max-content;
+        max-width: 92vw;
+      }
+      #manage {
+        display: grid;
+        gap: 24px;
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .panel {
+        background: var(--panel);
+        padding: 20px;
+        border-radius: 15px;
+        border: 1px solid var(--line);
+        min-width: 0;
+      }
+      .scroller {
+        overflow: auto;
+      }
+      .scroller table {
+        width: 100%;
+        border-collapse: collapse;
+        white-space: nowrap;
+        font-size: 13px;
+        text-align: left;
+      }
+      td,
+      th {
+        border-bottom: 1px solid #303138;
+        padding: 12px 12px 12px 0;
+      }
+      tr:last-child td {
+        border: 0;
+      }
+      th {
+        color: var(--muted);
+        font-weight: 500;
+      }
+      .ok {
+        color: var(--green);
+      }
+      .highlight {
+        color: var(--gold);
+      }
+      #pricing {
+        align-items: end;
+      }
+      #pricing label {
+        max-width: 110px;
+      }
+      #pricing input {
+        padding: 8px;
+      }
+      #mobile,
+      #veil,
+      #hideProjects {
+        display: none;
+      }
+      .mobileLabel {
+        display: none;
+      }
+      @media (min-width: 1650px) {
+        #gallery {
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+      }
+      @media (max-width: 1170px) {
+        #gallery {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        #desk {
+          grid-template-columns: 216px minmax(0, 1fr);
+        }
+        main {
+          padding: 32px 28px;
+        }
+        .actions .btn {
+          padding: 6px 8px;
+        }
+      }
+      @media (max-width: 900px) {
+        #desk {
+          display: block;
+        }
+        #mobile,
+        #hideProjects {
+          display: inline-flex;
+        }
+        aside {
+          display: none;
+          position: fixed;
+          z-index: 6;
+          left: 0;
+          top: 0;
+          height: 100dvh;
+          width: min(300px, 84vw);
+        }
+        body.open aside {
+          display: flex;
+        }
+        body.open #veil {
+          display: block;
+          position: fixed;
+          inset: 0 0 0 min(300px, 84vw);
+          background: #020308ad;
+          z-index: 5;
+        }
+        .cover {
+          min-height: 540px;
+        }
+        .signin {
+          grid-template-columns: 0.8fr 1fr;
+        }
+        .desktop {
+          display: none;
+        }
+        header {
+          height: 62px;
+          padding: 0 18px;
+        }
+        #who {
+          display: none;
+        }
+      }
+      @media (max-width: 680px) {
+        #auth {
+          padding: 17px;
+        }
+        .signin {
+          display: block;
+          max-width: 450px;
+        }
+        .cover {
+          min-height: 154px;
+          padding: 18px;
+        }
+        .signin form {
+          padding: 27px 22px;
+        }
+        .signin h1 {
+          font-size: 26px;
+        }
+        .cut {
+          display: none;
+        }
+        .brand {
+          font-size: 17px;
+          gap: 7px;
+        }
+        .brand svg {
+          width: 28px;
+          height: 28px;
+        }
+        header {
+          padding: 0 11px;
+          gap: 3px;
+        }
+        header .row {
+          gap: 6px;
+        }
+        #manager {
+          font-size: 12px;
+          padding: 6px 10px;
+          min-height: 32px;
+        }
+        #manager .i {
+          display: none;
+        }
+        main,
+        #manage {
+          padding: 22px 15px 48px;
+        }
+        #workspace {
+          gap: 20px;
+        }
+        #composer {
+          padding: 14px;
+          border-radius: 15px;
+        }
+        #composer textarea {
+          font-size: 16px;
+          min-height: 115px;
+        }
+        #composer .bottom {
+          display: grid;
+          width: 100%;
+          grid-template-columns: 1fr;
+        }
+        #composer select,
+        .constant {
+          font-size: 12px;
+          padding: 5px 7px;
+          min-height: 34px;
+          flex: 1;
+          justify-content: center;
+        }
+        #composer .options {
+          gap: 5px;
+        }
+        #generate {
+          width: 100%;
+        }
+        #meter {
+          display: none;
+        }
+        #importBtn {
+          padding: 7px 10px;
+          font-size: 12px;
+        }
+        #examples {
+          display: flex;
+          overflow: auto;
+          scroll-snap-type: x mandatory;
+          padding-bottom: 10px;
+        }
+        #examples button {
+          min-width: 75%;
+          scroll-snap-align: start;
+        }
+        #gallery {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .tabs button {
+          font-size: 12px;
+          padding: 6px 9px;
+        }
+        .panel {
+          padding: 15px;
+        }
+        h2 {
+          font-size: 16px;
+        }
+        #title {
+          font-size: 23px;
+        }
+        .mobileLabel {
+          display: inline;
+        }
+      }
+      @media (max-width: 395px) {
+        header .brand {
+          font-size: 15px;
+        }
+        #mobile {
+          width: 26px;
+        }
+        #manager {
+          padding: 5px 7px;
+        }
+        #logout {
+          width: 29px;
+        }
+        #composer select,
+        .constant {
+          flex-basis: 42%;
+        }
+        #importBtn span {
+          display: none;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <section id="auth">
+      <div class="signin">
+        <div class="cover">
+          <div id="poster"></div>
+          <div class="brand"></div>
+          <div class="spread cut">
+            <span>SG / 01</span>
+            <span>00:00:04:00</span>
+          </div>
+        </div>
+        <form id="login" class="stack">
+          <div>
+            <h1>Welcome back</h1>
+            <p>Sign in to your private video studio.</p>
+          </div>
+          <label>
+            Username
+            <input
+              name="username"
+              autocomplete="username"
+              required
+              maxlength="40"
+              autofocus
+              placeholder="Your username"
+            />
+          </label>
+          <label>
+            Password
+            <input
+              type="password"
+              name="password"
+              autocomplete="current-password"
+              required
+              maxlength="256"
+              placeholder="Your password"
+            />
+          </label>
+          <label class="row">
+            <input type="checkbox" name="flow" checked />
+            Open Google Flow in a separate tab
+          </label>
+          <button class="btn primary" type="submit">
+            Sign in
+            <span data-i="arrow"></span>
+          </button>
+          <p id="error" role="alert" hidden></p>
+          <small>Google Flow opens with your own Google account.</small>
+        </form>
+      </div>
+    </section>
+    <div id="app" hidden>
+      <header>
+        <div class="row">
+          <button class="icon" id="mobile" aria-label="Show projects" data-i="menu"></button>
+          <div class="brand"></div>
+          <div class="divider desktop"></div>
+          <span class="muted desktop">Video studio</span>
+        </div>
+        <div class="row">
+          <button class="btn" id="manager" hidden>Manage</button>
+          <div class="divider desktop"></div>
+          <button class="row tight" id="account" title="My account">
+            <span id="initial" class="avatar row"></span>
+            <span id="who"></span>
+          </button>
+          <button class="icon" id="logout" title="Sign out" aria-label="Sign out" data-i="logout"></button>
+        </div>
+      </header>
+      <div id="desk">
+        <button id="veil" aria-label="Close sidebar"></button>
+        <aside>
+          <button id="create" class="btn">
+            <span data-i="plus"></span>
+            New project
+          </button>
+          <input id="search" aria-label="Search projects" type="search" placeholder="Search projects" />
+          <div class="spread eyebrow">
+            My projects
+            <span id="total"></span>
+            <button id="hideProjects" aria-label="Close projects" class="icon" data-i="close"></button>
+          </div>
+          <nav id="projects"></nav>
+          <footer>
+            <a href="https://flow.google.com/" target="_blank" rel="noopener noreferrer" class="plain">
+              Open Google Flow
+              <span data-i="external"></span>
+            </a>
+          </footer>
+        </aside>
+        <main>
+          <div id="zero" class="empty" hidden>
+            <h2>No projects yet</h2>
+            <p>Create a project to start your first video.</p>
+            <br />
+            <button class="btn primary" id="first">New project</button>
+          </div>
+          <section id="workspace">
+            <div class="spread">
+              <div class="row grow wrap" id="heading">
+                <h1 id="title"></h1>
+                <button
+                  class="icon"
+                  id="edit"
+                  title="Edit project"
+                  aria-label="Edit project"
+                  data-i="edit"
+                ></button>
+              </div>
+              <button id="importBtn" class="btn" title="Import MP4" aria-label="Import MP4">
+                <i data-i="upload"></i>
+                <span>Import MP4</span>
+              </button>
+              <input hidden type="file" id="file" accept="video/mp4,.mp4" />
+            </div>
+            <form id="composer">
+              <div class="spread">
+                <span class="tag row">
+                  <i data-i="film"></i>
+                  Text to video
+                </span>
+                <div class="row tight small muted">
+                  <span class="dot" id="light"></span>
+                  <span id="worker"></span>
+                </div>
+              </div>
+              <textarea
+                aria-label="Video prompt"
+                id="prompt"
+                maxlength="3000"
+                rows="4"
+                placeholder="Describe a scene, camera movement and lighting…"
+                required
+              ></textarea>
+              <div class="spread bottom wrap">
+                <div class="row tight wrap options">
+                  <span class="constant">
+                    <i data-i="lock"></i>
+                    Lower Priority
+                  </span>
+                  <select aria-label="Aspect ratio" id="aspect">
+                    <option>16:9</option>
+                    <option>9:16</option>
+                  </select>
+                  <select aria-label="Duration" id="duration">
+                    <option value="4">4 sec</option>
+                    <option value="6">6 sec</option>
+                    <option value="8">8 sec</option>
+                  </select>
+                  <span class="constant">720p</span>
+                  <select id="count" aria-label="Video count">
+                    <option value="1">×1</option>
+                    <option value="2">×2</option>
+                    <option value="3">×3</option>
+                    <option value="4">×4</option>
+                  </select>
+                </div>
+                <div class="row">
+                  <small id="meter">0 / 3000</small>
+                  <button class="btn primary" id="generate">
+                    <span data-i="spark"></span>
+                    Generate
+                  </button>
+                </div>
+              </div>
+            </form>
+            <p id="notice" hidden>
+              <i data-i="info"></i>
+              <span></span>
+            </p>
+            <div class="spread wrap">
+              <h2 id="libraryTitle">Start with a prompt</h2>
+              <div class="tabs" hidden id="filters">
+                <button class="on" data-filter="all">All</button>
+                <button data-filter="active">In progress</button>
+                <button data-filter="done">Ready</button>
+              </div>
+              <button class="plain" id="shuffle">
+                More ideas
+                <span data-i="refresh"></span>
+              </button>
+            </div>
+            <div id="examples"></div>
+            <div id="gallery"></div>
+          </section>
+        </main>
+      </div>
+      <section id="manage" hidden></section>
+    </div>
+    <dialog id="modal">
+      <div class="spread">
+        <h2 id="modalTitle"></h2>
+        <button type="button" id="close" class="icon" aria-label="Close" data-i="close"></button>
+      </div>
+      <form class="stack" id="modalForm"></form>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+    <script nonce="SG_NONCE">
+      'use strict';
+      const $ = (id) => document.getElementById(id);
+      const sessionEvents = 'BroadcastChannel' in window ? new BroadcastChannel('sessiongate-access') : null;
+      if (sessionEvents)
+        sessionEvents.onmessage = () => {
+          if (current) reset();
+        };
+      const icons = {
+        arrow: 'M4 12h16m-6-6 6 6-6 6',
+        menu: 'M3 6h18M3 12h18M3 18h18',
+        logout: 'M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5',
+        folder: 'M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+        plus: 'M5 12h14M12 5v14',
+        external: 'M10 5H4v15h15v-6M14 4h6v6M10 14 20 4',
+        edit: 'm4 16 12-12 4 4L8 20H4zM14 6l4 4',
+        upload: 'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',
+        download: 'M12 3v13m-5-5 5 5 5-5M4 16v5h16v-5',
+        film: 'M3 5h13v14H3zM16 10l5-3v10l-5-3',
+        lock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3',
+        spark: 'M10 4Q10 13 2 13Q10 13 10 22Q10 13 18 13Q10 13 10 4M19 2v6M16 5h6',
+        info: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 11v5M12 7v.5',
+        close: 'm6 6 12 12M6 18 18 6',
+        refresh: 'M20 4v6h-6M4 20v-6h6M20 10a8.4 8.4 0 0 0-15-3m-1 7a8.4 8.4 0 0 0 15 3',
+        clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l4 2',
+        users: 'M15 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M3 21v-2a6 5 0 0 1 6-5h4a6 5 0 0 1 6 5v2M18 4q5 3 0 7',
+      };
+      const icon = (key, cls = '') =>
+        '<svg aria-hidden="true" class="i ' +
+        cls +
+        '" viewBox="0 0 24 24"><path d="' +
+        icons[key] +
+        '"/></svg>';
+      document.querySelectorAll('[data-i]').forEach((el) => (el.innerHTML = icon(el.dataset.i)));
+      document
+        .querySelectorAll('.brand')
+        .forEach(
+          (el) =>
+            (el.innerHTML =
+              '<svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#ffcf70"/><path fill="#141519" d="M9 8h5v20H9zm8 0 13 10-13 10z"/></svg>SessionGate'),
+        );
+      const templates = [
+        [
+          'Into the valley',
+          'A slow aerial push through layers of sunlit mountains at dawn. Thin ribbons of mist drift between dark pine-covered ridges as birds cross the amber sky. Cinematic, steady camera.',
+        ],
+        [
+          'Midnight crossing',
+          'Track a lone sailboat crossing a moonlit fjord. Silvery reflections tremble on deep blue water, with layered mountain silhouettes and a slow, smooth pan.',
+        ],
+        [
+          'Dunes at dusk',
+          'Glide low over wind-carved dunes at sunset. Warm red sand rolls toward a pale sun, with fine dust glowing in the soft backlight.',
+        ],
+        [
+          'Violet horizon',
+          'Begin on the silhouette of a pine branch. Pull focus to a violet sky, distant hills and the first light of sunrise. A flock passes through the frame.',
+        ],
+        [
+          'Still waters',
+          'A long-lens view of a sailboat on a turquoise lake. Its wake catches the morning light. Slowly tilt up to reveal mountain peaks.',
+        ],
+        [
+          'Beyond the ridge',
+          'An overhead shot tracks a thin band of sunlight sliding along an untouched desert ridge. Peach clouds drift past a copper sun.',
+        ],
+      ];
+      function landscape(id, k) {
+        const palettes = [
+          ['453359', 'ff9260', 'ffdb87', 'ffefaa', 'cc6552', '8c4852', '492f4d', '231f37', '151623'],
+          ['0a133d', '386f9b', '92e6df', 'e3fcff', '416c91', '285582', '14375d', '0d2345', '080e26'],
+          ['852455', 'fc7851', 'ffcf82', 'fff2b9', 'e97947', 'bb473a', '962941', '571944', '2e1430'],
+          ['241855', '9a68ca', 'ffbaa0', 'fff4e5', 'aa64a2', '714d89', '452e6c', '2d2354', '0e1232'],
+          ['173959', '48babc', 'ffc688', 'fff2b9', '6bb5bb', '427e91', '2c5463', '143644', '0f1e2f'],
+          ['522136', 'db6440', 'ffd6b0', 'fff9db', 'da7755', 'a44336', '872a2a', '551b29', '331221'],
+        ][k].map((x) => '#' + x);
+        const [a, b, c, s, ...h] = palettes;
+        let seed = 42 + 67 * k;
+        const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+        const sea = k % 3 === 1,
+          dune = k % 3 === 2,
+          x = sea ? 330 : dune ? 220 : 310;
+        let svg =
+          '<svg class="art" aria-hidden="true" viewBox="0 0 600 340" preserveAspectRatio="xMidYMid slice"><defs><linearGradient x2="0" y2="1" id="' +
+          id +
+          '"><stop stop-color="' +
+          a +
+          '"/><stop offset=".43" stop-color="' +
+          b +
+          '"/><stop offset=".69" stop-color="' +
+          c +
+          '"/></linearGradient><radialGradient id="' +
+          id +
+          'sun"><stop stop-color="' +
+          s +
+          '" stop-opacity=".63"/><stop offset="1" stop-color="' +
+          s +
+          '" stop-opacity="0"/></radialGradient></defs><rect width="600" height="340" fill="url(#' +
+          id +
+          ')"/>';
+        for (let n = 0; n < 65; n++)
+          svg +=
+            '<circle cx="' +
+            rand() * 600 +
+            '" cy="' +
+            rand() * 120 +
+            '" r="' +
+            rand() +
+            '" fill="#fff" opacity=".65"/>';
+        svg +=
+          '<circle cx="' +
+          x +
+          '" cy="141" r="136" fill="url(#' +
+          id +
+          'sun)"/><circle cx="' +
+          x +
+          '" cy="141" r="' +
+          (sea ? 30 : 46) +
+          '" fill="' +
+          s +
+          '"/>';
+        for (let l = 0; l < 5; l++) {
+          let d = 'M0 350';
+          for (let i = 0; i <= 600; i += 4) {
+            const y = dune
+              ? 174 + l * 34 + 33 * Math.sin(i / 101 + l * 2.4) + 6 * Math.cos(i / 43 + l)
+              : 137 +
+                l * 32 +
+                Math.sin(i / 66 + l * 3.5) * 23 +
+                Math.cos(i / 19 + l * 2) * 6 +
+                Math.sin(i / 119 - 1) * 34 +
+                rand() * 7;
+            d += 'L' + i + ' ' + y.toFixed(1);
+            if (!dune && !sea && l === 4 && rand() > 0.28) {
+              const z = rand() ** 3 * 51 + 8;
+              d += 'l-5 -1 3 -3 -2 0 4 -' + z + ' 4 ' + z + ' -2 0 3 4';
+            }
+          }
+          svg += '<path d="' + d + ' L600 350Z" fill="' + h[l] + '"/>';
+        }
+        if (sea) {
+          svg += '<rect x="0" y="220" width="600" height="122" fill="' + h[2] + '"/>';
+          for (let i = 0; i < 160; i++)
+            svg +=
+              '<rect x="' +
+              (x - 13 + 120 * (rand() - 0.5) * rand()) +
+              '" y="' +
+              (221 + rand() * 135) +
+              '" width="' +
+              (rand() * 26 + 2) +
+              '" height="1.6" fill="' +
+              s +
+              '" opacity="' +
+              rand() * 0.75 +
+              '"/>';
+          svg += '<path fill="' + h[4] + '" d="M221 264h68l-11 9h-46zm35-64v59h-32zm4 1 23 58h-23z"/>';
+        } else if (!dune) {
+          for (let i = 0; i < 5; i++)
+            svg +=
+              '<path d="M' +
+              (245 + rand() * 80) +
+              ' ' +
+              (80 + rand() * 44) +
+              'q6 -1 9 5q0 -6 8 -9q-6 4 -8 12q-3 -5 -9 -8" fill="' +
+              h[4] +
+              '"/>';
+        }
+        return svg + '</svg>';
+      }
+      $('poster').innerHTML = landscape('cover', 0);
+      let offset = 0;
+      function ideas() {
+        $('examples').innerHTML = templates
+          .slice(offset, offset + 3)
+          .map(
+            ([title], i) =>
+              '<button data-use="' +
+              (i + offset) +
+              '">' +
+              landscape('idea' + i, i + offset) +
+              '<span class="spread">' +
+              title +
+              icon('arrow') +
+              '</span></button>',
+          )
+          .join('');
+      }
+      ideas();
+      $('shuffle').onclick = () => {
+        offset = offset ? 0 : 3;
+        ideas();
+      };
+      $('examples').onclick = (e) => {
+        const b = e.target.closest('button');
+        if (b) setPrompt(templates[+b.dataset.use][1]);
+      };
+      const escapeHtml = (s) =>
+        String(s)
+          .replaceAll('&', '&amp;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;')
+          .replaceAll('"', '&quot;')
+          .replaceAll("'", '&#39;');
+      const when = (t) =>
+        new Date(t).toLocaleString(undefined, {
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+      const fields = (f) => Object.fromEntries(new FormData(f));
+      let current,
+        projects = [],
+        jobs = [],
+        chosen = null,
+        filter = 'all',
+        managing = false,
+        epoch = 0,
+        flashTimer,
+        refreshTimer,
+        managerData;
+      const pending = (j) => ['queued', 'uploading', 'running'].includes(j.status);
+      const post = (p, b = {}) => api(p, b);
+      function toast(t) {
+        if ($('modal').open) {
+          $('modalError').textContent = t;
+          return;
+        }
+        clearTimeout(flashTimer);
+        $('toast').textContent = t;
+        $('toast').hidden = false;
+        flashTimer = setTimeout(() => ($('toast').hidden = true), 5000);
+      }
+      function reset() {
+        epoch++;
+        loadNumber++;
+        lastAttempt = undefined;
+        clearTimeout(refreshTimer);
+        $('modal').close();
+        document.body.classList.remove('open');
+        current = undefined;
+        chosen = null;
+        projects = [];
+        jobs = [];
+        managerData = null;
+        managing = false;
+        $('app').hidden = true;
+        $('auth').hidden = false;
+        for (const id of ['manage', 'projects', 'gallery', 'modalForm', 'title', 'who', 'toast'])
+          $(id).replaceChildren();
+        $('toast').hidden = true;
+        $('login').reset();
+        $('composer').reset();
+        $('search').value = '';
+        $('error').hidden = true;
+        $('login').elements.username.focus();
+      }
+      async function api(url, body) {
+        const start = epoch,
+          upload = body instanceof File;
+        const response = await fetch(url, {
+          method: body === undefined ? 'GET' : 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: {
+            'X-SessionGate': '1',
+            ...(current ? { 'X-SessionGate-User': current.id } : {}),
+            'Content-Type': upload ? 'video/mp4' : 'application/json',
+          },
+          body: upload ? body : JSON.stringify(body),
+        });
+        const result = await response.json();
+        if (start !== epoch) throw Error('Session changed.');
+        if (response.status === 401 && url !== '/api/login') reset();
+        if (!response.ok) throw Error(result.error || 'Request failed.');
+        if (current && result.user && result.user.id !== current.id) {
+          reset();
+          throw Error('Sign-in changed. Reload the studio.');
+        }
+        return result;
+      }
+      const guard = (fn) => async (event) => {
+        try {
+          await fn(event);
+        } catch (e) {
+          toast(e.message);
+        }
+      };
+      function modal(title, html, action) {
+        $('modalTitle').textContent = title;
+        const form = $('modalForm');
+        form.innerHTML = html + '<p role="alert" class="danger" id="modalError"></p>';
+        form.onsubmit = guard(async (e) => {
+          e.preventDefault();
+          const b = e.submitter || form.querySelector('[type=submit]');
+          if (b.disabled) return;
+          b.disabled = true;
+          try {
+            await action(fields(form), b.value);
+            $('modal').close();
+          } finally {
+            b.disabled = false;
+          }
+        });
+        $('modal').showModal();
+      }
+      $('close').onclick = () => $('modal').close();
+      const submitButton = (text) => '<button type="submit" class="btn primary">' + text + '</button>';
+      function updateState(d) {
+        current = d.user;
+        $('who').textContent = current.username;
+        $('initial').textContent = current.username[0].toUpperCase();
+        $('manager').hidden = current.role === 'user';
+        $('worker').textContent = 'Muse · ' + d.worker;
+        $('light').classList.toggle('lit', d.worker === 'Online' || d.worker === 'Processing');
+        $('notice').hidden = d.connected && !d.worker.includes('Check');
+        $('notice').querySelector('span').textContent = d.connected
+          ? 'Muse needs attention. Ask your operator to reconnect the browser.'
+          : 'Muse is not linked. Ask your operator to connect it, or import a video to preview and upscale.';
+        $('generate').disabled = submitting || !d.connected || d.worker.includes('Check');
+        $('generate').title = d.connected ? 'Ctrl or ⌘ + Enter' : 'Connect Muse first';
+      }
+      function drawList() {
+        const q = $('search').value.toLowerCase();
+        $('total').textContent = projects.length;
+        $('projects').innerHTML =
+          projects
+            .filter((p) => p.title.toLowerCase().includes(q))
+            .map(
+              (p) =>
+                '<button class="' +
+                (chosen === p.id ? 'selected' : '') +
+                '" title="' +
+                escapeHtml(p.title) +
+                '" data-id="' +
+                p.id +
+                '">' +
+                icon('folder') +
+                '<span>' +
+                escapeHtml(p.title) +
+                '</span><small>' +
+                p.clips +
+                '</small></button>',
+            )
+            .join('') || '<small>No matching projects</small>';
+      }
+      function setPrompt(value) {
+        $('prompt').value = value;
+        $('prompt').oninput();
+        $('prompt').focus();
+      }
+      $('prompt').oninput = () => ($('meter').textContent = $('prompt').value.length + ' / 3000');
+      $('prompt').onkeydown = (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !$('generate').disabled) {
+          e.preventDefault();
+          $('composer').requestSubmit();
+        }
+      };
+      function selectFilter(value) {
+        filter = value;
+        document
+          .querySelectorAll('[data-filter]')
+          .forEach((b) => b.classList.toggle('on', b.dataset.filter === value));
+      }
+      function showDesk() {
+        $('manage').hidden = !managing;
+        $('desk').hidden = managing;
+        $('manager').innerHTML = managing ? icon('film') + 'Studio' : icon('users') + 'Manage';
+        $('mobile').hidden = managing;
+        document.body.classList.remove('open');
+      }
+      let loadNumber = 0;
+      async function load(id, refresh = false) {
+        const seq = ++loadNumber;
+        clearTimeout(refreshTimer);
+        const d = await api('/api/projects');
+        if (seq !== loadNumber) return;
+        updateState(d);
+        projects = d.projects;
+        const next = projects.find((p) => p.id === id) || projects[0];
+        $('workspace').hidden = !next;
+        $('zero').hidden = !!next;
+        if (!next) {
+          chosen = null;
+          jobs = [];
+          $('gallery').replaceChildren();
+          drawList();
+          return;
+        }
+        if (chosen !== next.id) {
+          $('composer').reset();
+          $('prompt').oninput();
+          jobs = [];
+          selectFilter('all');
+          $('gallery').replaceChildren();
+        }
+        chosen = next.id;
+        $('title').textContent = next.title;
+        drawList();
+        if (!refresh) document.body.classList.remove('open');
+        const d2 = await api('/api/projects/' + next.id);
+        if (seq !== loadNumber) return;
+        updateState(d2);
+        const changed = JSON.stringify(d2.jobs) !== JSON.stringify(jobs);
+        jobs = d2.jobs;
+        if (!refresh || changed) render();
+        if (jobs.some(pending)) schedule();
+      }
+      function schedule() {
+        clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(
+          async () => {
+            if (!current || !chosen) return;
+            try {
+              await load(chosen, true);
+            } catch (e) {
+              if (current) {
+                toast(e.message);
+                schedule();
+              }
+            }
+          },
+          document.hidden ? 12000 : 3500,
+        );
+      }
+      async function enter(d) {
+        updateState(d);
+        $('auth').hidden = true;
+        $('app').hidden = false;
+        $('login').reset();
+        showDesk();
+        await load();
+        if (location.pathname === '/admin' && current.role !== 'user') await manage();
+      }
+      $('login').onsubmit = async (e) => {
+        e.preventDefault();
+        const b = e.target.querySelector('button');
+        if (b.disabled) return;
+        b.disabled = true;
+        $('error').hidden = true;
+        const data = fields(e.target),
+          tab = data.flow ? window.open('about:blank', '_blank') : null;
+        if (tab) tab.opener = null;
+        try {
+          const d = await post('/api/login', { username: data.username, password: data.password });
+          sessionEvents?.postMessage('sign-in');
+          if (tab) tab.location.replace('https://flow.google.com/');
+          if (data.flow && !tab) toast('Use Open Google Flow in the project sidebar.');
+          await enter(d);
+        } catch (err) {
+          if (current) toast(err.message);
+          else {
+            tab?.close();
+            $('error').textContent = err.message;
+            $('error').hidden = false;
+          }
+        } finally {
+          b.disabled = false;
+        }
+      };
+      $('logout').onclick = guard(async () => {
+        await post('/api/logout');
+        sessionEvents?.postMessage('sign-out');
+        reset();
+      });
+      $('mobile').onclick = () => document.body.classList.toggle('open');
+      $('hideProjects').onclick = $('veil').onclick = () => document.body.classList.remove('open');
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') document.body.classList.remove('open');
+      });
+      $('search').oninput = drawList;
+      $('projects').onclick = guard(async (e) => {
+        const b = e.target.closest('[data-id]');
+        if (b) await load(b.dataset.id);
+      });
+      $('account').onclick = () =>
+        modal(
+          'Change password',
+          '<p>' +
+            escapeHtml(current.username) +
+            '</p><label>Current password<input name="current" autocomplete="current-password" type="password" required></label><label>New password<input type="password" name="password" required minlength="12" maxlength="256" autocomplete="new-password"></label>' +
+            submitButton('Update & sign out'),
+          async (data) => {
+            await post('/api/password', data);
+            sessionEvents?.postMessage('sign-out');
+            reset();
+          },
+        );
+      $('create').onclick = $('first').onclick = () =>
+        modal(
+          'New project',
+          '<label>Project name<input name="title" required autofocus maxlength="80" placeholder="Untitled project"></label>' +
+            submitButton('Create project'),
+          async (data) => {
+            const d = await post('/api/projects', data);
+            $('search').value = '';
+            await load(d.id);
+          },
+        );
+      $('edit').onclick = () => {
+        const id = chosen;
+        modal(
+          'Edit project',
+          '<label>Project name<input name="title" required autofocus maxlength="80" value="' +
+            escapeHtml($('title').textContent) +
+            '"></label>' +
+            submitButton('Save name') +
+            '<button type="submit" value="delete" class="btn danger" formnovalidate>Delete project</button>',
+          async (data, action) => {
+            if (action === 'delete' && !confirm('Permanently delete this project and all its videos?'))
+              return;
+            await post('/api/projects/' + id, { action: action || 'rename', ...data });
+            await load(id);
+          },
+        );
+      };
+      $('importBtn').onclick = () => $('file').click();
+      $('file').onchange = guard(async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        e.target.value = '';
+        if (file.size > 100 * 1024 * 1024) throw Error('Choose an MP4 up to 100 MiB.');
+        $('importBtn').disabled = true;
+        try {
+          toast('Uploading video…');
+          await post('/api/projects/' + chosen + '/import', file);
+          toast('Video queued for verification.');
+          selectFilter('all');
+          await load(chosen);
+        } finally {
+          $('importBtn').disabled = false;
+        }
+      });
+      let lastAttempt,
+        submitting = false;
+      $('composer').onsubmit = guard(async (e) => {
+        e.preventDefault();
+        if ($('generate').disabled) return;
+        const prompt = $('prompt').value;
+        if (!prompt.trim()) throw Error('Describe your scene first.');
+        const data = {
+          projectId: chosen,
+          prompt,
+          model: 'Lower Priority',
+          mode: 'video',
+          duration: +$('duration').value,
+          aspect: $('aspect').value,
+          resolution: '720p',
+          count: +$('count').value,
+        };
+        const fingerprint = JSON.stringify(data);
+        if (lastAttempt?.fingerprint !== fingerprint) lastAttempt = { fingerprint, id: crypto.randomUUID() };
+        submitting = true;
+        $('generate').disabled = true;
+        try {
+          await post('/api/studio/jobs', { ...data, requestId: lastAttempt.id });
+          lastAttempt = null;
+          if (chosen === data.projectId && $('prompt').value === prompt) setPrompt('');
+          selectFilter('all');
+          toast('Video queued.');
+          await load(chosen);
+        } finally {
+          submitting = false;
+          if (current) $('generate').disabled = !$('notice').hidden;
+        }
+      });
+      function render() {
+        $('filters').hidden = !jobs.length;
+        $('libraryTitle').textContent = jobs.length ? 'Project videos' : 'Start with a prompt';
+        $('examples').hidden = $('shuffle').hidden = !!jobs.length;
+        const gallery = $('gallery'),
+          cards = [];
+        const old = new Map([...gallery.children].map((n) => [n.dataset.key, n]));
+        const add = (key, html) => {
+          let card = old.get(key);
+          if (!card) {
+            card = document.createElement('article');
+            card.className = 'card';
+            card.dataset.key = key;
+            card.innerHTML = html;
+          }
+          cards.push(card);
+        };
+        for (const j of jobs) {
+          if ((filter === 'done' && j.status !== 'done') || (filter === 'active' && !pending(j))) continue;
+          const name =
+            j.kind === 'import'
+              ? 'Imported video'
+              : j.kind === 'upscale'
+                ? j.scale + '× upscale'
+                : 'Lower Priority';
+          const prompt = j.prompt ? '<p>' + escapeHtml(j.prompt) + '</p>' : '';
+          const use = j.prompt
+            ? '<button class="icon" data-reuse="' +
+              j.id +
+              '" title="Reuse prompt" aria-label="Reuse prompt">' +
+              icon('refresh') +
+              '</button>'
+            : '';
+          const top =
+            '<div class="spread"><strong>' + name + '</strong><small>' + when(j.created) + '</small></div>';
+          if (j.status !== 'done') {
+            const stop =
+              j.status === 'queued' ? '<button class="btn" data-cancel="' + j.id + '">Cancel</button>' : '';
+            const text = {
+              running:
+                j.kind === 'upscale' ? 'Upscaling' : j.kind === 'import' ? 'Verifying MP4' : 'Generating',
+              queued: 'Queued',
+              uploading: 'Uploading',
+              failed: 'Failed',
+              cancelled: 'Cancelled',
+            }[j.status];
+            add(
+              j.id + j.status,
+              '<div class="pending">' +
+                (pending(j) ? icon('refresh', 'spin') : icon('info')) +
+                text +
+                '</div><div class="info">' +
+                top +
+                prompt +
+                (j.error ? '<span class="danger small">' + escapeHtml(j.error) + '</span>' : '') +
+                '<div class="actions row">' +
+                stop +
+                use +
+                '</div></div>',
+            );
+            continue;
+          }
+          for (const c of j.clips) {
+            const scales =
+              j.kind === 'upscale'
+                ? ''
+                : [2, 4]
+                    .filter(
+                      (s) =>
+                        Math.max(c.width, c.height) * s <= 5120 && c.width * c.height * s * s <= 14745600,
+                    )
+                    .map(
+                      (s) =>
+                        '<button class="btn" title="Upscale ' +
+                        s +
+                        '×" data-scale="' +
+                        s +
+                        '" data-clip="' +
+                        c.id +
+                        '">' +
+                        s +
+                        '×</button>',
+                    )
+                    .join('');
+            add(
+              c.id,
+              '<video controls playsinline preload="metadata" src="' +
+                c.url +
+                '#t=0.05"></video><div class="info">' +
+                top +
+                prompt +
+                '<small>' +
+                c.width +
+                ' × ' +
+                c.height +
+                ' · ' +
+                Number(c.seconds.toFixed(2)) +
+                's · ' +
+                (c.bytes / 1048576).toFixed(1) +
+                ' MB</small><div class="row actions wrap"><a class="btn" download href="' +
+                c.url +
+                '?download=1">' +
+                icon('download') +
+                'Download</a>' +
+                scales +
+                use +
+                '</div></div>',
+            );
+          }
+        }
+        if (jobs.length && !cards.length) {
+          gallery.innerHTML = '<p class="empty">No videos in this view.</p>';
+          return;
+        }
+        const keep = new Set(cards);
+        for (const n of [...gallery.children]) if (!keep.has(n)) n.remove();
+        cards.forEach((card, i) => {
+          if (gallery.children[i] !== card) gallery.insertBefore(card, gallery.children[i] || null);
+        });
+      }
+      $('filters').onclick = (e) => {
+        if (e.target.dataset.filter) {
+          selectFilter(e.target.dataset.filter);
+          render();
+        }
+      };
+      $('gallery').onclick = guard(async (e) => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        const d = b.dataset;
+        if (d.reuse) {
+          const j = jobs.find((x) => x.id === d.reuse);
+          for (const field of ['aspect', 'duration', 'count']) $(field).value = j[field];
+          setPrompt(j.prompt);
+          return;
+        }
+        b.disabled = true;
+        try {
+          if (d.cancel) await post('/api/studio/jobs/' + d.cancel, { action: 'cancel' });
+          if (d.scale) {
+            await post('/api/studio/upscale', {
+              clipId: d.clip,
+              scale: +d.scale,
+              requestId: crypto.randomUUID(),
+            });
+            selectFilter('all');
+            toast('Check the project for your ' + d.scale + '× version.');
+          }
+          await load(chosen);
+        } finally {
+          b.disabled = false;
+        }
+      });
+      function table(head, rows) {
+        return (
+          '<div class="scroller"><table><thead><tr>' +
+          head.map((x) => '<th>' + x + '</th>').join('') +
+          '</tr></thead><tbody>' +
+          rows.map((row) => '<tr>' + row.map((c) => '<td>' + c + '</td>').join('') + '</tr>').join('') +
+          '</tbody></table></div>'
+        );
+      }
+      function numberField(title, name, value, min = 0, max = 100000000) {
+        return (
+          '<label>' +
+          title +
+          '<input type="number" step="1" required name="' +
+          name +
+          '" value="' +
+          value +
+          '" min="' +
+          min +
+          '" max="' +
+          max +
+          '"></label>'
+        );
+      }
+      async function manage() {
+        const data = await api('/api/admin/users');
+        managerData = data;
+        managing = true;
+        showDesk();
+        const admin = current.role === 'admin';
+        const users = data.users.map((u) => [
+          '<strong>' + escapeHtml(u.name) + '</strong>',
+          u.role,
+          u.balance.toLocaleString(),
+          u.expires ? new Date(u.expires).toLocaleDateString() : 'Unlimited',
+          !u.active
+            ? '<span class="danger">Disabled</span>'
+            : u.expires && u.expires < Date.now()
+              ? '<span class="danger">Expired</span>'
+              : '<span class="ok">Active</span>',
+          '<div class="row"><button class="btn" data-action="balance" data-target="' +
+            u.id +
+            '">Credits</button><button class="plain" data-action="expiry" data-target="' +
+            u.id +
+            '">Renew</button><button class="plain" data-action="access" data-target="' +
+            u.id +
+            '">' +
+            (u.active ? 'Disable' : 'Enable') +
+            '</button></div>',
+        ]);
+        const ledger = data.ledger.map((l) => [
+          when(l.created),
+          escapeHtml(l.name),
+          escapeHtml(l.actor),
+          escapeHtml(l.reason),
+          '<span class="' +
+            (l.delta > 0 ? 'ok' : 'danger') +
+            '">' +
+            (l.delta > 0 ? '+' : '') +
+            l.delta +
+            '</span>',
+          l.balance,
+        ]);
+        $('manage').innerHTML =
+          '<div class="spread wrap"><div class="stack"><h1>' +
+          (admin ? 'Admin' : 'Reseller') +
+          ' dashboard</h1><p>' +
+          (admin ? 'Personal credits' : 'Available pool') +
+          ' · <strong class="highlight">' +
+          data.balance.toLocaleString() +
+          ' credits</strong></p></div><div class="row wrap">' +
+          (admin ? '<button class="btn" data-action="pool">Top up admin</button>' : '') +
+          '<button class="icon" title="Refresh" data-action="refresh">' +
+          icon('refresh') +
+          '</button><button class="btn primary" data-action="add">' +
+          icon('plus') +
+          'New account</button></div></div>' +
+          '<section class="panel stack"><h2>Accounts · ' +
+          users.length +
+          '</h2>' +
+          (users.length
+            ? table(['Username', 'Role', 'Credits', 'Expires', 'Access', 'Actions'], users)
+            : '<p>Create your first account to allocate credits.</p>') +
+          '</section>' +
+          (admin
+            ? '<section class="panel stack"><h2>Credits per output</h2><form id="pricing" class="row wrap">' +
+              data.prices.map((p) => numberField(p.seconds + ' sec', p.seconds, p.cost, 0, 100000)).join('') +
+              submitButton('Save rates') +
+              '</form></section>'
+            : '') +
+          '<section class="panel stack"><h2>Recent transactions</h2>' +
+          table(['Time', 'Account', 'By', 'Reason', 'Change', 'Balance'], ledger) +
+          '</section>';
+        if (admin)
+          $('pricing').onsubmit = guard(async (e) => {
+            e.preventDefault();
+            const b = fields(e.target);
+            for (const k in b) b[k] = +b[k];
+            await post('/api/admin/pricing', b);
+            toast('Rates updated.');
+            await manage();
+          });
+      }
+      $('manager').onclick = guard(async () => {
+        if (managing) {
+          managing = false;
+          showDesk();
+          await load(chosen);
+        } else await manage();
+      });
+      $('manage').onclick = guard(async (e) => {
+        const b = e.target.closest('[data-action]');
+        if (!b) return;
+        const { action, target } = b.dataset,
+          admin = current.role === 'admin';
+        if (action === 'refresh') return manage();
+        if (action === 'pool') {
+          const requestId = crypto.randomUUID();
+          return modal(
+            'Add admin credits',
+            numberField('Amount', 'amount', 100, 1) + submitButton('Add credits'),
+            async (d) => {
+              await post('/api/admin/pool', { amount: +d.amount, requestId });
+              await manage();
+            },
+          );
+        }
+        if (action === 'add') {
+          modal(
+            'New account',
+            '<label>Username<input name="name" maxlength="40" autocomplete="off" required autofocus></label><label>Initial password<input type="password" autocomplete="new-password" name="password" minlength="12" maxlength="256" placeholder="12 or more characters" required></label>' +
+              (admin
+                ? '<label>Role<select name="role"><option value="user">User</option><option value="reseller">Reseller</option></select></label>'
+                : '') +
+              numberField('Starting credits', 'credits', 0) +
+              numberField('Days of access · 0 for unlimited', 'days', 30, 0, 3650) +
+              submitButton('Create account'),
+            async (d) => {
+              await post('/api/admin/users', { ...d, days: +d.days, credits: +d.credits });
+              await manage();
+            },
+          );
+          return;
+        }
+        const u = managerData.users.find((x) => x.id === target);
+        const requestId = crypto.randomUUID();
+        const save = async (extra) => {
+          await post('/api/admin/users/' + target, { action, requestId, ...extra });
+          await manage();
+        };
+        if (action === 'access') {
+          if (confirm((u.active ? 'Disable access for ' : 'Enable access for ') + u.name + '?'))
+            await save({ active: !u.active });
+        } else if (action === 'balance') {
+          modal(
+            'Credits · ' + u.name,
+            '<p>Current balance · ' +
+              u.balance +
+              '</p>' +
+              numberField(
+                admin ? 'Amount · negative to deduct' : 'Transfer from your pool',
+                'amount',
+                10,
+                admin ? -100000000 : 1,
+              ) +
+              submitButton('Apply change'),
+            (d) => save({ amount: +d.amount }),
+          );
+        } else if (action === 'expiry') {
+          modal(
+            'Renew · ' + u.name,
+            numberField('Days from today · 0 for unlimited', 'days', 30, 0, 3650) +
+              submitButton('Update expiry'),
+            (d) => save({ days: +d.days }),
+          );
+        }
+      });
+      async function heartbeat() {
+        if (!current || document.hidden) return;
+        try {
+          const d = await post('/api/keepalive');
+          updateState(d);
+        } catch (e) {
+          if (current) toast('Connection interrupted. Retrying automatically.');
+        }
+      }
+      setInterval(heartbeat, 60000);
+      document.addEventListener('visibilitychange', heartbeat);
+      window.addEventListener('pageshow', (e) => {
+        if (e.persisted) location.reload();
+      });
+      api('/api/me')
+        .then(enter)
+        .catch((e) => {
+          if (e.message !== 'Please sign in.') toast(e.message);
+        });
+    </script>
+  </body>
+</html>
