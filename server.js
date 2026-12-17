@@ -108,6 +108,57 @@ if (ENABLE_DEMO && !db.apps.some((a) => a.demo)) {
   saveDb();
 }
 
+// ---------- Reelovio-style Flow proxy server pool ----------
+// Server 1/2/3 = alada app, alada encrypted session/cookie. Admin prottek
+// server-e alada account Connect ba Cookie import korbe; user login korlei
+// selected/least-loaded connected server-er Flow proxy open hoy.
+const FLOW_URL = process.env.FLOW_URL || "https://flow.google.com/";
+const FLOW_DOMAINS = "flow.google.com,labs.google,accounts.google.com,google.com";
+function ensureFlowServers() {
+  let changed = false;
+  // Purono Google Flow app thakle setake Server 1 baniye nao (session thakbe).
+  const legacy = db.apps.find((a) => !a.demo && !a.serverSlot && /flow\.google\.com/i.test(a.url || ""));
+  if (legacy) { legacy.kind = "flow"; legacy.serverSlot = 1; legacy.name = legacy.name || "Google Flow — Server 1"; changed = true; }
+  for (let slot = 1; slot <= 3; slot++) {
+    if (!db.apps.some((a) => a.kind === "flow" && a.serverSlot === slot)) {
+      db.apps.push({ id: uid(), name: `Google Flow — Server ${slot}`, url: FLOW_URL,
+        allowedDomains: FLOW_DOMAINS, color: ["#7c5cff", "#00c2a8", "#ff8a5c"][slot - 1],
+        kind: "flow", serverSlot: slot, sessionEnc: null, cookieCount: 0,
+        connectedAt: null, lastKeepaliveAt: null, createdAt: new Date().toISOString() });
+      changed = true;
+    }
+  }
+  if (changed) saveDb();
+  return db.apps.filter((a) => a.kind === "flow").sort((a, b) => a.serverSlot - b.serverSlot);
+}
+ensureFlowServers();
+function flowServerLoad(app) {
+  let n = 0;
+  for (const k of proxyJars.keys()) if (k.endsWith("|" + app.id)) n++;
+  return n;
+}
+function publicFlowServer(app, auth) {
+  const selected = auth ? (db.userServer || {})[auth.username] : null;
+  return { id: app.id, slot: app.serverSlot, name: `Server ${app.serverSlot}`,
+    connected: !!app.sessionEnc, cookieCount: app.cookieCount || 0,
+    connectedAt: app.connectedAt, lastKeepaliveAt: app.lastKeepaliveAt || null,
+    activeUsers: flowServerLoad(app), model: "Lower Priority",
+    status: !app.sessionEnc ? "offline" : flowServerLoad(app) >= 20 ? "busy" : "online",
+    selected: selected === app.serverSlot, proxyUrl: `/proxy/${app.id}/` };
+}
+function pickFlowServer(auth) {
+  const servers = ensureFlowServers();
+  const wanted = (db.userServer || {})[auth.username];
+  const chosen = servers.find((a) => a.serverSlot === wanted && a.sessionEnc);
+  if (chosen) return chosen;
+  const online = servers.filter((a) => a.sessionEnc)
+    .sort((a, b) => flowServerLoad(a) - flowServerLoad(b) || a.serverSlot - b.serverSlot);
+  return online[0] || null;
+}
+function clearProxyJars(appId) {
+  for (const k of [...proxyJars.keys()]) if (k.endsWith("|" + appId)) proxyJars.delete(k);
+}
+
 // ---------- portal auth ----------
 const portalSessions = new Map(); // tokenHash -> {role, username, userId, exp}
 function createPortalSession(who) {
@@ -349,6 +400,9 @@ function publicApp(app) {
     id: app.id, name: app.name, url: app.url, allowedDomains: app.allowedDomains || "",
     color: app.color || "#7c5cff", demo: !!app.demo,
     connected: !!app.sessionEnc, cookieCount: app.cookieCount || 0, connectedAt: app.connectedAt,
+    kind: app.kind || "app", serverSlot: app.serverSlot || null,
+    lastKeepaliveAt: app.lastKeepaliveAt || null,
+    model: app.kind === "flow" ? "Lower Priority" : undefined,
   };
 }
 
@@ -461,18 +515,20 @@ fetch(location.origin+"/api/admin/apps/${app.id}/save-proxy",{method:"POST",head
 .catch(function(e){btn.textContent="⚠️ "+e.message});};
 bar.appendChild(btn);document.body.appendChild(bar);});</script>`;
   }
-  var hideUI = isAdmin ? "" : `<script>window.__sgMine=${JSON.stringify(((db.userProjects||{})[username])||[])};</script><script>(function(){
+  var hideUI = isAdmin ? "" : `<script>window.__sgMine=${JSON.stringify(((db.userProjectsByApp||{})[username+"|"+app.id])||[])};</script><script>(function(){
 function clean(){
  document.querySelectorAll("button,a,div,span,li").forEach(function(el){
   var t=(el.textContent||"").trim();
   if(!t||t.length>80)return;
-  if(/credits?|upgrade|subscribe|billing/i.test(t))el.style.display="none";
-  if(/omni|veo 3|nano banana|fast|quality/i.test(t)&&!/lower priority/i.test(t)&&el.children.length<3)el.style.display="none";
+  if(/credits?|upgrade|subscribe|billing|manage plan|subscription/i.test(t))el.style.display="none";
+  if(/^(settings|account settings|manage account)$/i.test(t))el.style.display="none";
+  if(/omni|veo|nano banana|fast|quality|imagen/i.test(t)&&!/lower priority/i.test(t)&&el.children.length<3)el.style.display="none";
  });
+ document.querySelectorAll('[aria-label]').forEach(function(el){var al=el.getAttribute("aria-label")||"";if(/credit|upgrade|billing|settings/i.test(al))el.style.display="none";});
  var mine=window.__sgMine||[];
  document.querySelectorAll('a[href*="/project/"]').forEach(function(a){var m=a.href.match(/project\/([A-Za-z0-9_-]+)/);if(m&&mine.indexOf(m[1])<0)a.style.display="none";});
  var cur=location.pathname.match(/project\/([A-Za-z0-9_-]+)/);
- if(cur&&mine.indexOf(cur[1])<0){mine.push(cur[1]);window.__sgMine=mine;fetch(location.origin+"/api/my-project",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({project:cur[1]})}).catch(function(){});}
+ if(cur&&mine.indexOf(cur[1])<0){mine.push(cur[1]);window.__sgMine=mine;fetch(location.origin+"/api/my-project",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({project:cur[1],appId:"${app.id}"})}).catch(function(){});}
 }
 new MutationObserver(clean).observe(document.documentElement,{childList:true,subtree:true});
 window.addEventListener("load",clean);setInterval(clean,1500);
@@ -511,9 +567,31 @@ async function handleProxy(req, res, url) {
   if (!auth) { res.writeHead(302, { location: "/" }); res.end(); return true; }
   const app = db.apps.find((a) => a.id === m[1]);
   if (!app) { res.writeHead(404); res.end("app not found"); return true; }
-  if (auth.role !== "admin") {
+  if (auth.role !== "admin" && app.kind !== "flow") {
     const u = db.users.find((x) => x.id === auth.userId);
     if (!(u?.appIds || []).includes(app.id)) { res.writeHead(403); res.end("no access"); return true; }
+  }
+  // Per-user project isolation (server-side): onner claim kora project direct
+  // URL diyeo khulbe na. Nijer notun project prothom visit-e claim hoy.
+  if (auth.role !== "admin") {
+    const pm = (m[2] || "").match(/\/project\/([A-Za-z0-9_-]+)/);
+    if (pm) {
+      db.projectOwners = db.projectOwners || {};
+      const key = app.id + "|" + pm[1];
+      if (db.projectOwners[key] && db.projectOwners[key] !== auth.username) {
+        res.writeHead(403, { "content-type": "text/html; charset=utf-8" });
+        res.end("<h2>Ei project ta tomar na.</h2><p><a href=\"/flow\">Flow-te fire jao</a></p>");
+        return true;
+      }
+      if (!db.projectOwners[key]) {
+        db.projectOwners[key] = auth.username;
+        db.userProjectsByApp = db.userProjectsByApp || {};
+        const lk = auth.username + "|" + app.id;
+        const list = db.userProjectsByApp[lk] = db.userProjectsByApp[lk] || [];
+        if (!list.includes(pm[1])) list.push(pm[1]);
+        saveDb();
+      }
+    }
   }
   if (!app.sessionEnc && auth.role !== "admin") { res.writeHead(409, { "content-type": "text/html" }); res.end("<h2>Age admin Connect kore session save korbe, tarpor proxy cholbe.</h2>"); return true; }
   let rest = m[2] || "/";
@@ -881,21 +959,30 @@ async function executeOnServer(job, server) {
   } catch (e) { throw e; } // browser khola thakbe, porer job e same worker
 }
 
-// Cookie stable keepalive: connected app-er session majhe majhe refresh kore save rakhe
-setInterval(async () => {
+// Cookie stable keepalive: connected server-er session refresh kore save rakhe.
+// Login page-e gele ba cookie kome gele purono session overwrite kore na.
+const KEEPALIVE_MS = Number(process.env.KEEPALIVE_MS || 15 * 60 * 1000);
+async function keepaliveOnce() {
   for (const app of db.apps.filter((a) => a.sessionEnc)) {
+    let ctx;
     try {
       const br = await getBrowser();
-      const ctx = await br.newContext({ storageState: decryptJSON(app.sessionEnc) });
+      ctx = await br.newContext({ storageState: decryptJSON(app.sessionEnc) });
       const pg = await ctx.newPage();
       await pg.goto(app.url, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
       await pg.waitForTimeout(3000);
       const state = await ctx.storageState();
-      if (state.cookies.length) { app.sessionEnc = encryptJSON(state); app.cookieCount = state.cookies.length; saveDb(); }
-      await ctx.close().catch(() => {});
-    } catch {}
+      const loggedOut = /accounts\.google\.com|\/login|signin/i.test(pg.url());
+      if (!loggedOut && state.cookies.length >= Math.max(1, (app.cookieCount || 0) - 2)) {
+        app.sessionEnc = encryptJSON(state);
+        app.cookieCount = state.cookies.length;
+        app.lastKeepaliveAt = new Date().toISOString();
+        saveDb();
+      }
+    } catch {} finally { if (ctx) await ctx.close().catch(() => {}); }
   }
-}, 15 * 60 * 1000);
+}
+if (KEEPALIVE_MS > 0) setInterval(keepaliveOnce, KEEPALIVE_MS);
 
 // ---------- main server ----------
 const server = http.createServer(async (req, res) => {
@@ -905,14 +992,61 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith("/proxy/")) { if (await handleProxy(req, res, url)) return; }
     if (ENABLE_DEMO && p.startsWith("/demo")) return handleDemo(req, res, url);
 
-    if (p === "/api/health") return sendJson(res, 200, { ok: true, liveSessions: liveSessions.size, maxSessions: MAX_SESSIONS });
+    if (p === "/api/health") return sendJson(res, 200, { ok: true, liveSessions: liveSessions.size, maxSessions: MAX_SESSIONS,
+        flowServers: ensureFlowServers().map((a) => ({ slot: a.serverSlot, connected: !!a.sessionEnc, status: a.sessionEnc ? "online" : "offline" })) });
 
     if (p === "/api/my-project" && req.method === "POST") {
       const auth = authFromReq(req); if (!auth) return sendJson(res, 401, { error: "login" });
-      const b = await readBody(req); db.userProjects = db.userProjects || {};
-      const list = db.userProjects[auth.username] = db.userProjects[auth.username] || [];
-      if (b.project && !list.includes(b.project)) list.push(String(b.project).slice(0, 80));
+      const b = await readBody(req);
+      const project = String(b.project || "").slice(0, 80);
+      const appId = String(b.appId || "");
+      db.userProjectsByApp = db.userProjectsByApp || {};
+      const lk = auth.username + "|" + appId;
+      const list = db.userProjectsByApp[lk] = db.userProjectsByApp[lk] || [];
+      if (project && appId) {
+        db.projectOwners = db.projectOwners || {};
+        const key = appId + "|" + project;
+        if (db.projectOwners[key] && db.projectOwners[key] !== auth.username)
+          return sendJson(res, 403, { error: "Ei project tomar na" });
+        db.projectOwners[key] = auth.username;
+        if (!list.includes(project)) list.push(project);
+      }
       saveDb(); return sendJson(res, 200, { ok: true, mine: list });
+    }
+    if (p === "/flow" || p === "/flow/") {
+      const auth = authFromReq(req);
+      if (!auth) { res.writeHead(302, { location: "/" }); return res.end(); }
+      const slot = Number(url.searchParams.get("server"));
+      if (slot) {
+        db.userServer = db.userServer || {};
+        db.userServer[auth.username] = slot; saveDb();
+      }
+      const app = pickFlowServer(auth);
+      if (!app) {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        return res.end(`<!doctype html><meta charset="utf-8"><title>Flow Server</title>
+<body style="font-family:system-ui;background:#0b0e1a;color:#eef1ff;display:grid;place-items:center;min-height:100vh;margin:0">
+<div style="max-width:480px;padding:32px;text-align:center"><h1>🎬 Google Flow</h1>
+<p>Server 1 / 2 / 3 — ekhono kono server connected na.</p>
+<p style="color:#9aa7d0">Admin prottek server-e Connect ba Cookie import korlei login korei Flow open hobe.</p>
+<p><a style="color:#00c2a8" href="/?dashboard=1">Dashboard</a></p></div></body>`);
+      }
+      res.writeHead(302, { location: `/proxy/${app.id}/` });
+      return res.end();
+    }
+    if (p === "/api/flow/servers" && req.method === "GET") {
+      const auth = authFromReq(req); if (!auth) return sendJson(res, 401, { error: "login" });
+      return sendJson(res, 200, { servers: ensureFlowServers().map((a) => publicFlowServer(a, auth)),
+        model: "Lower Priority", selected: (db.userServer || {})[auth.username] || null });
+    }
+    if (p === "/api/flow/select" && req.method === "POST") {
+      const auth = authFromReq(req); if (!auth) return sendJson(res, 401, { error: "login" });
+      const b = await readBody(req);
+      const app = ensureFlowServers().find((a) => a.serverSlot === Number(b.slot) || a.id === b.serverId);
+      if (!app) return sendJson(res, 404, { error: "Server pawa jayni" });
+      db.userServer = db.userServer || {};
+      db.userServer[auth.username] = app.serverSlot; saveDb();
+      return sendJson(res, 200, { ok: true, server: publicFlowServer(app, auth), proxyUrl: `/proxy/${app.id}/` });
     }
     if (p === "/api/me") {
       const auth = authFromReq(req);
@@ -975,7 +1109,7 @@ const server = http.createServer(async (req, res) => {
         const job = { id: "job-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
           username: "api", prompt, mode,
           count: Math.max(1, Math.min(4, Math.round(b.count || 1))),
-          model: b.model || "", aspect: b.aspect || (mode === "video" ? "16:9" : ""),
+          model: "Lower Priority", aspect: b.aspect || (mode === "video" ? "16:9" : ""),
           duration: b.duration || (mode === "video" ? 10 : null),
           resolution: b.resolution || (mode === "video" ? "720p" : "2K"), cost: 0,
           refs: Array.isArray(b.refs) ? b.refs.filter((r) => typeof r === "string" && r.startsWith("data:image")).slice(0, 5) : [],
@@ -1003,7 +1137,7 @@ if (p.startsWith("/api/service/jobs")) {
         const mode = b.mode === "video" ? "video" : "image";
         const job = { id: "job-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
           username: "service", prompt, mode, count,
-          model: b.model || (mode === "video" ? "Omni 1.2 Flash" : ""), aspect: b.aspect || "",
+          model: "Lower Priority", aspect: b.aspect || "",
           duration: b.duration || null, resolution: b.resolution || null, cost: 0,
           refs: Array.isArray(b.refs) ? b.refs.filter((r) => typeof r === "string" && r.startsWith("data:image")).slice(0, 5) : [],
           status: "queued", results: [], createdAt: new Date().toISOString() };
@@ -1035,7 +1169,7 @@ if (p.startsWith("/api/service/jobs")) {
         let apps = db.apps;
         if (!isAdmin) {
           const u = db.users.find((x) => x.id === auth.userId);
-          apps = apps.filter((a) => (u?.appIds || []).includes(a.id));
+          apps = apps.filter((a) => a.kind === "flow" || (u?.appIds || []).includes(a.id));
         }
         return sendJson(res, 200, { apps: apps.map(publicApp) });
       }
@@ -1097,7 +1231,7 @@ if (p.startsWith("/api/service/jobs")) {
         holder.credits -= cost; creditTx(auth.username, auth.username, -cost, "generation", mode); saveDb();
         const job = { id: "job-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
           username: auth.username, prompt, mode, count,
-          model: b.model || (mode === "video" ? "Omni 1.2 Flash" : ""), aspect: b.aspect || "",
+          model: "Lower Priority", aspect: b.aspect || "",
           duration: b.duration || null, resolution: b.resolution || null, cost,
           refs: Array.isArray(b.refs) ? b.refs.filter((r) => typeof r === "string" && r.startsWith("data:image")).slice(0, 5) : [],
           status: "queued", results: [], createdAt: new Date().toISOString() };
@@ -1227,7 +1361,7 @@ if (p.startsWith("/api/service/jobs")) {
         if (b.url) { const v = validateAppUrl(b.url); if (v.error) return sendJson(res, 400, { error: v.error }); app.url = v.url; }
         if (b.allowedDomains !== undefined) app.allowedDomains = String(b.allowedDomains).trim();
         if (b.color) app.color = b.color;
-        if (b.disconnect) { app.sessionEnc = null; app.cookieCount = 0; app.connectedAt = null; }
+        if (b.disconnect) { app.sessionEnc = null; app.cookieCount = 0; app.connectedAt = null; clearProxyJars(app.id); }
         saveDb();
         return sendJson(res, 200, { app: publicApp(app) });
       }
@@ -1249,6 +1383,7 @@ if (p.startsWith("/api/service/jobs")) {
         app.cookieCount = state.cookies.length;
         app.connectedAt = new Date().toISOString();
         saveDb();
+        clearProxyJars(app.id);
         logEvent("cookie-import", `${app.name}: ${state.cookies.length} cookies imported`);
         return sendJson(res, 200, { ok: true, cookieCount: state.cookies.length });
       }
@@ -1295,6 +1430,7 @@ if (p.startsWith("/api/service/jobs")) {
         app.cookieCount = cookies.length;
         app.connectedAt = new Date().toISOString();
         saveDb();
+        clearProxyJars(app.id);
         logEvent("session-save", `${app.name}: master session saved via proxy login (${cookies.length} cookies)`);
         return sendJson(res, 200, { ok: true, cookieCount: cookies.length });
       }
@@ -1322,7 +1458,7 @@ if (p.startsWith("/api/service/jobs")) {
           id: uid(), username, hash: hashPassword(b.password), active: true,
           role: isAdmin && b.role === "reseller" ? "reseller" : "user",
           credits: startCredits, banned: false, resellerId: isReseller ? auth.userId : null, planId: b.planId || null,
-          appIds: Array.isArray(b.appIds) ? b.appIds : [],
+          appIds: Array.isArray(b.appIds) && b.appIds.length ? b.appIds : ensureFlowServers().map((a) => a.id),
           expiresAt: days > 0 ? new Date(Date.now() + days * 86400000).toISOString() : null,
           createdAt: new Date().toISOString(),
         };
