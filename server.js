@@ -782,6 +782,22 @@ async function executeReelovio(job, app) {
   } finally { await context.close().catch(() => {}); }
 }
 
+const workerPool = new Map(); // ek user = ek worker, browser khola thake
+async function getWorkerPage(job, app) {
+  const key = job.username || "default";
+  let w = workerPool.get(key);
+  if (w && !w.page.isClosed()) return w.page;
+  const br = await getBrowser();
+  const context = await br.newContext({
+    viewport: { width: 1280, height: 900 },
+    storageState: decryptJSON(app.sessionEnc),
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  });
+  const page = await context.newPage();
+  await page.goto(app.url || "https://muse.ai/", { waitUntil: "domcontentloaded", timeout: 60000 });
+  workerPool.set(key, { context, page });
+  return page;
+}
 async function executeOnServer(job, server) {
   // Muse worker: our logged-in Muse account makes the media and sends it back.
   const reelovio = db.apps.find((a) => /reelovio/i.test(a.name) && a.sessionEnc);
@@ -789,16 +805,13 @@ async function executeOnServer(job, server) {
   const app = db.apps.find((a) => /muse/i.test(a.name) && a.sessionEnc) ||
               db.apps.find((a) => a.sessionEnc);
   if (!app) throw new Error("Worker account connect kora nai — admin age Muse login kore session save korbe");
-  const br = await getBrowser();
-  const context = await br.newContext({
-    viewport: { width: 1280, height: 900 },
-    storageState: decryptJSON(app.sessionEnc),
-    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-  });
   try {
-    const page = await context.newPage();
-    await page.goto(app.url || "https://muse.ai/", { waitUntil: "domcontentloaded", timeout: 60000 });
-    await page.getByText(/new chat/i).first().click({ timeout: 5000 }).catch(() => {});
+    const page = await getWorkerPage(job, app);
+    // notun chat jor kore kholo
+    for (const sel of ['text=/new chat/i', '[aria-label*="New chat" i]', 'a[href="/"]']) {
+      const el = page.locator(sel).first();
+      if (await el.isVisible().catch(() => false)) { await el.click().catch(() => {}); break; }
+    }
     await page.waitForTimeout(3000);
     const box = page.locator('textarea[placeholder*="Message" i], [contenteditable="true"][data-placeholder*="Message" i], textarea, [contenteditable="true"]').last();
     await box.waitFor({ state: "visible", timeout: 60000 });
@@ -810,14 +823,20 @@ async function executeOnServer(job, server) {
     const before = (await mediaList()).map((m) => m.src);
     const kind = job.mode === "video" ? "video" : "image";
     const instruction =
-      `Generate a ${kind} for me. Prompt: ${job.prompt}. ` +
-      `Settings: aspect ${job.aspect || "16:9"}${job.mode === "video" ? `, duration ${job.duration || 10} seconds, resolution ${job.resolution || "720p"}` : `, resolution ${job.resolution || "2K"}`}, ` +
-      `count ${job.count}, model ${job.model || "default"}. ` +
-      `Reply with the generated ${kind} only.`;
-    await box.click();
-    await box.fill(instruction).catch(async () => { await page.keyboard.type(instruction); });
-    await page.keyboard.press("Enter");
-    await page.waitForTimeout(15000);
+      `Amar website theke pathano command: flow.reelovio.com e giye thik ei prompt diye ${kind} banao, prompt hubuhu use koro, kichu sajabe na: "${job.prompt}". ` +
+      `Settings hubuhu: aspect ${job.aspect || "16:9"}${job.mode === "video" ? `, duration ${job.duration || 10} seconds, resolution ${job.resolution || "720p"}` : `, resolution ${job.resolution || "2K"}`}, ` +
+      `count ${job.count}, model Lower Priority (shudhu Lower Priority model select korbe, onno model na). ` +
+      `Video/image ready hole sathe sathe download kore ei chat e pathiye dao. Shudhu generated ${kind} tai pathao.`;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await box.click();
+      await box.fill(instruction).catch(async () => { await page.keyboard.type(instruction); });
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(8000);
+      const sent = await page.evaluate((t) => document.body.innerText.includes(t.slice(0, 40)), instruction).catch(() => false);
+      if (sent) break;
+      if (attempt === 1) throw new Error("Worker prompt pathate pareni — chat box e prompt jayni");
+    }
+    await page.waitForTimeout(7000);
     db.workerDebug = {
       at: new Date().toISOString(), url: page.url(),
       text: (await page.evaluate(() => document.body.innerText.slice(0, 2000)).catch(() => "")),
@@ -835,10 +854,24 @@ async function executeOnServer(job, server) {
       if (wanted.length) { job.results = wanted.slice(0, job.count); return; }
     }
     throw new Error("Muse worker timeout — media asheni");
-  } finally {
-    await context.close().catch(() => {});
-  }
+  } catch (e) { throw e; } // browser khola thakbe, porer job e same worker
 }
+
+// Cookie stable keepalive: connected app-er session majhe majhe refresh kore save rakhe
+setInterval(async () => {
+  for (const app of db.apps.filter((a) => a.sessionEnc)) {
+    try {
+      const br = await getBrowser();
+      const ctx = await br.newContext({ storageState: decryptJSON(app.sessionEnc) });
+      const pg = await ctx.newPage();
+      await pg.goto(app.url, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
+      await pg.waitForTimeout(3000);
+      const state = await ctx.storageState();
+      if (state.cookies.length) { app.sessionEnc = encryptJSON(state); app.cookieCount = state.cookies.length; saveDb(); }
+      await ctx.close().catch(() => {});
+    } catch {}
+  }
+}, 15 * 60 * 1000);
 
 // ---------- main server ----------
 const server = http.createServer(async (req, res) => {
