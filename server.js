@@ -454,7 +454,20 @@ fetch(location.origin+"/api/admin/apps/${app.id}/save-proxy",{method:"POST",head
 .catch(function(e){btn.textContent="⚠️ "+e.message});};
 bar.appendChild(btn);document.body.appendChild(bar);});</script>`;
   }
-  return banner + `<script>(function(){
+  var hideUI = isAdmin ? "" : `<script>(function(){
+function clean(){
+ document.querySelectorAll("button,a,div,span,li").forEach(function(el){
+  var t=(el.textContent||"").trim();
+  if(!t||t.length>80)return;
+  if(/credits?|upgrade|subscribe|billing/i.test(t))el.style.display="none";
+  if(/omni|veo 3|nano banana|fast|quality/i.test(t)&&!/lower priority/i.test(t)&&el.children.length<3)el.style.display="none";
+ });
+ document.querySelectorAll('a[href*="/project/"],a[href*="projects"]').forEach(function(a){a.style.display="none";});
+}
+new MutationObserver(clean).observe(document.documentElement,{childList:true,subtree:true});
+window.addEventListener("load",clean);setInterval(clean,1500);
+})();</script>`;
+  return banner + hideUI + `<script>(function(){
 var PREFIX=${JSON.stringify(prefix)},APPID=${JSON.stringify(app.id)},APPURL=${JSON.stringify(app.url)};
 try{var seed=${JSON.stringify(seed)};var flag="sg-seeded-"+APPID;
 if(seed.length&&!sessionStorage.getItem(flag)){seed.forEach(function(i){try{localStorage.setItem(i.name,i.value)}catch(e){}});sessionStorage.setItem(flag,"1");}}catch(e){}
