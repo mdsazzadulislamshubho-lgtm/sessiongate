@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SessionGate — Extension ছাড়াই Logged-in Access</title>
+<title>Flow — Server 1 / 2 / 3</title>
 <style>
   :root{--bg:#0b0e1a;--panel:#141a30;--panel2:#1a2140;--line:#26305c;--text:#eef1ff;--muted:#9aa7d0;--accent:#7c5cff;--accent2:#00c2a8;--danger:#ff5c7a;--ok:#2ee6a8}
   *{box-sizing:border-box} body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:radial-gradient(1000px 500px at 80% -10%,#2a1e63 0,transparent 60%),radial-gradient(800px 400px at 0 110%,#063b36 0,transparent 55%),var(--bg);color:var(--text);min-height:100vh}
@@ -75,7 +75,7 @@
 
 <script>
 const root = document.getElementById('appRoot');
-let me = null, apps = [], tab = 'apps';
+let me = null, apps = [], tab = 'apps', flowServers = [];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function toast(msg){ const t=document.getElementById('toast'); t.textContent=msg; t.style.display='block'; setTimeout(()=>t.style.display='none',4200); }
 async function api(path, opts={}){
@@ -91,8 +91,8 @@ async function boot(){
   me = d.user;
   if(d.setupNeeded) return renderAuth(true);
   if(!me) return renderAuth(false);
-  // Regular users land directly in the Studio website after login.
-  if(me.role==='user' && !location.search.includes('dashboard')){ location.href='/studio'; return; }
+  // Reelovio-style: login korlei Flow proxy open (selected/least-loaded server).
+  if(me.role!=='admin' && !location.search.includes('dashboard')){ location.href='/flow'; return; }
   await loadApps();
   renderHome();
 }
@@ -121,7 +121,37 @@ async function doAuth(setup){
     boot();
   }catch(e){ err.textContent=e.message; err.style.display='block'; }
 }
-async function loadApps(){ apps = (await api('/api/apps')).apps; }
+async function loadApps(){ apps = (await api('/api/apps')).apps;
+  try{ flowServers = (await api('/api/flow/servers')).servers; }catch(e){ flowServers=[]; } }
+async function selectServer(slot, open){
+  try{ const d=await post('/api/flow/select',{slot});
+    toast('Server '+slot+' select hoyeche');
+    if(open){ location.href=d.proxyUrl; return; }
+    await loadApps(); renderHome();
+  }catch(e){ toast(e.message); }
+}
+function flowServersHtml(isAdmin){
+  if(!flowServers.length) return '';
+  return `<div class="card" style="margin-top:6px">
+    <h3 style="margin-top:0">🎬 Google Flow — Proxy Servers</h3>
+    <p class="sub" style="margin-top:0">Login korlei Flow open hobe. Model shudhu <b>Lower Priority</b>. Credit/settings user dekhbe na, prottek user shudhu nijer project dekhbe.</p>
+    <div class="grid" style="margin-top:10px">
+    ${flowServers.map(sv=>{ const a=apps.find(x=>x.id===sv.id)||{};
+      return `<div class="app" style="${sv.selected?'border-color:var(--accent2)':''}">
+      <div class="icon" style="background:${esc(a.color||'#7c5cff')}">${sv.slot}</div>
+      <h3>Server ${sv.slot} ${sv.selected?'✅':''}</h3>
+      <div class="url">Lower Priority · ${sv.activeUsers} user online</div>
+      <span class="badge ${sv.connected?'on':'off'}">${sv.connected?'● Online — Flow ready':'○ Offline — session nai'}</span>
+      ${isAdmin?`<div class="muted" style="font-size:12px">${sv.cookieCount} cookies${sv.lastKeepaliveAt?' · keepalive '+new Date(sv.lastKeepaliveAt).toLocaleString():''}</div>`:''}
+      <div class="row" style="margin-top:12px">
+        <button ${sv.connected?'':'disabled style="opacity:.45"'} onclick="selectServer(${sv.slot},true)">⚡ Flow Open</button>
+        <button class="ghost small" onclick="selectServer(${sv.slot},false)">Select</button>
+        ${isAdmin?`<button class="teal small" onclick="openApp('${sv.id}','connect')">🔐 Connect</button>
+        <button class="ghost small" onclick="importCookies('${sv.id}')">🍪 Cookie import</button>
+        <button class="ghost small" onclick="testApp('${sv.id}')">Test</button>`:''}
+      </div></div>`;}).join('')}
+    </div></div>`;
+}
 
 function renderHome(){
   const isAdmin = me.role==='admin';
@@ -129,13 +159,16 @@ function renderHome(){
   <header>
     <div class="logo">Session<span>Gate</span></div>
     <div class="row"><span class="muted">${esc(me.username)} (${me.role})</span>
-    <button class="teal small" onclick="location.href='/studio'">🎬 Studio Open</button>
+    <button class="teal small" onclick="location.href='/flow'">🎬 Flow Open</button>
+    <button class="ghost small" onclick="location.href='/studio'">Studio</button>
+    ${isAdmin?'<button class="ghost small" onclick="location.href=\'/admin\'">Credit / Reseller</button>':''}
     <button class="ghost small" onclick="logout()">Logout</button></div>
   </header>
   <h1 style="margin:0 0 6px">${isAdmin ? 'Admin Dashboard' : 'Tomar App Gula'}</h1>
   <p class="sub">${isAdmin
     ? 'Website add koro → ekbar login kore session save koro (ba cookie import koro) → user account baniye access dao. User ra extension charai, password/cookie na dekhei logged-in site use korbe.'
     : 'Jekono app-e click koro — সরাসরি logged-in obosthay khulbe. Kono extension, password ba cookie lagbe na.'}</p>
+  ${flowServersHtml(isAdmin)}
   ${isAdmin ? `<div class="tabs">
     <button class="${tab==='apps'?'active':''}" onclick="setTab('apps')">🌐 Apps / Websites</button>
     <button class="${tab==='users'?'active':''}" onclick="setTab('users')">👥 Users</button>
@@ -165,7 +198,7 @@ function renderApps(isAdmin){
     <p class="muted" style="margin:0;font-size:13px">Add korar por <b>Connect</b> chap diye oi site-e ekbar nije login kore <b>Session Save</b> koro — bass, erpor sob user oi logged-in session pabe. Chaile cookie JSON import-o korte paro.</p>
   </div>` : ''}
   <div class="grid">
-    ${apps.map(a=>`<div class="app">
+    ${apps.filter(a=>a.kind!=='flow').map(a=>`<div class="app">
       <div class="icon" style="background:${esc(a.color)}">${esc(a.name.trim()[0]||'?').toUpperCase()}</div>
       <h3>${esc(a.name)}</h3>
       <div class="url">${esc(a.url)}</div>
