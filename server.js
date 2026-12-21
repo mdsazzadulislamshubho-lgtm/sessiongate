@@ -1131,7 +1131,7 @@ window.addEventListener("load",clean);setInterval(clean,1500);
 var PREFIX=${JSON.stringify(prefix)},APPID=${JSON.stringify(app.id)},APPURL=${JSON.stringify(appHost === "flow.google.com" ? "https://flow.google.com/" : app.url)},SGFLOWWS=${JSON.stringify(isFlowApp(app) && !!app.sessionEnc)};
 // Connected Flow session thakle public /about landing-e thakbe na:
 // workspace root-e pathiye dao (server-side redirect-er backup).
-try{if(SGFLOWWS&&/\\/about\\/?$/.test(location.pathname)&&location.pathname.indexOf("/proxy/")===0&&location.search.indexOf("__sg_ws")<0){
+try{if(SGFLOWWS&&/\\/(about|404)\\/?$/.test(location.pathname)&&location.pathname.indexOf("/proxy/")===0&&location.search.indexOf("__sg_ws")<0){
 location.replace("/proxy/"+APPID+"/?__sg_ws=1");}}catch(e){}
 try{var seed=${JSON.stringify(seed)};
 // Prottek load-e seed bosao: age ekbar proxy khulle localStorage-e
@@ -1238,7 +1238,7 @@ document.addEventListener("click",function(e){var a=e.target.closest&&e.target.c
 // localhost/proxy continue to Google.
 function scanDom(){try{document.querySelectorAll("a[href]").forEach(fixAnchor);
 document.querySelectorAll("form[action]").forEach(function(f){fixForm(f);});
-document.querySelectorAll("base[href]").forEach(function(b){b.removeAttribute("href");});
+document.querySelectorAll("base").forEach(function(b){var want=PREFIX+"/";if(b.getAttribute("href")!==want)b.setAttribute("href",want);});
 document.querySelectorAll("img[src],script[src],link[href],iframe[src],video[src],audio[src],source[src],track[src],embed[src],input[src]").forEach(function(el){
 var at=el.hasAttribute("src")?"src":"href";var v=el.getAttribute(at);
 if(v){var r=rw(v);if(r!==v)el.setAttribute(at,r);}});
@@ -1327,7 +1327,7 @@ async function handleProxy(req, res, url) {
   // Connected Flow proxy root = flow.google.com/ workspace, kokhonoi /about
   // public landing na. Direct /about eleo workspace root-e pathao
   // (__sg_ws=done holo loop-guard fallback, tokhon upstream-i serve hobe).
-  if (flowConnected && targetHost === "flow.google.com" && /^\/about\/?$/.test(rest)
+  if (flowConnected && targetHost === "flow.google.com" && /^\/(about|404)\/?$/.test(rest)
       && ["GET", "HEAD"].includes(req.method) && url.searchParams.get("__sg_ws") !== "done") {
     res.writeHead(302, { location: `/proxy/${app.id}/?__sg_ws=1` });
     res.end();
@@ -1443,7 +1443,7 @@ async function handleProxy(req, res, url) {
     if (!loc) return false;
     try {
       const lu = new URL(loc, target);
-      return lu.hostname === "flow.google.com" && /^\/about\/?$/.test(lu.pathname);
+      return lu.hostname === "flow.google.com" && /^\/(about|404)\/?$/.test(lu.pathname);
     } catch { return false; }
   };
   if (isAboutRedirect(upstream)) {
@@ -1477,7 +1477,11 @@ async function handleProxy(req, res, url) {
       text = text.replace(/url\(\s*(["']?)((?:https?:)?\/\/[^)"']+|\/[^)"']+)\1\s*\)/g, (all, q, val) => `url(${q}${rewriteProxyUrl(val.startsWith("//") ? "https:" + val : val, app, targetHost)}${q})`);
       text = rewriteGoogleSignInLiterals(text, app);
       const script = proxyInjectScript(app, jar, targetHost, auth.role === 'admin', auth.username);
-      text = /<head[^>]*>/i.test(text) ? text.replace(/<head[^>]*>/i, (m0)=>m0+script) : script + text;
+      // SPA router (Flow = Angular) base href diye route strip kore.
+      // Base muche dile router /proxy/<id>/ kei route bhebe /404-e jay;
+      // tai base hobe proxy prefix, upstream origin na.
+      const baseTag = `<base href="${proxyPrefix(app.id, targetHost, app)}/">`;
+      text = /<head[^>]*>/i.test(text) ? text.replace(/<head[^>]*>/i, (m0)=>m0+baseTag+script) : baseTag + script + text;
     } else if (ctype.includes("text/css")) {
       text = text.replace(/url\(\s*(["']?)((?:https?:)?\/\/[^)"']+|\/[^)"']+)\1\s*\)/g, (all, q, val) => `url(${q}${rewriteProxyUrl(val.startsWith("//") ? "https:" + val : val, app, targetHost)}${q})`);
       text = text.replace(/@import\s+(["'])((?:https?:)?\/\/[^"']+|\/[^"']+)\1/g, (all, q, val) => `@import ${q}${rewriteProxyUrl(val.startsWith("//") ? "https:" + val : val, app, targetHost)}${q}`);
