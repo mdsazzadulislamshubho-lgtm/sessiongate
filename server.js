@@ -275,24 +275,176 @@ let browser = null;
 const liveSessions = new Map(); // id -> session
 function findChromium() {
   if (process.env.CHROMIUM_PATH) return process.env.CHROMIUM_PATH;
-  try {
-    const cache = path.join(os.homedir(), ".cache", "ms-playwright");
-    const dirs = fs.readdirSync(cache).filter((d) => d.startsWith("chromium-")).sort().reverse();
-    for (const d of dirs) {
-      const exe = path.join(cache, d, "chrome-linux", "chrome");
-      if (fs.existsSync(exe)) return exe;
-    }
-  } catch { /* use Playwright default */ }
+  // Prefer the FULL Chromium build over headless-shell (much closer to real
+  // Chrome for Google sign-in). Check every place Playwright installs to.
+  const roots = [process.env.PLAYWRIGHT_BROWSERS_PATH, "/ms-playwright",
+    path.join(os.homedir(), ".cache", "ms-playwright")].filter(Boolean);
+  for (const cache of roots) {
+    try {
+      const dirs = fs.readdirSync(cache).filter((d) => d.startsWith("chromium-")).sort().reverse();
+      for (const d of dirs) {
+        const exe = path.join(cache, d, "chrome-linux", "chrome");
+        if (fs.existsSync(exe)) return exe;
+      }
+    } catch { /* try next root */ }
+  }
   return undefined;
 }
 async function getBrowser() {
   if (!browser || !browser.isConnected()) {
     browser = await chromium.launch({
       executablePath: findChromium(),
-      args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--enable-webgl", "--ignore-gpu-blocklist", "--autoplay-policy=no-user-gesture-required"],
+      ignoreDefaultArgs: ["--enable-automation"],
+      args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled",
+        "--no-first-run", "--no-default-browser-check", "--lang=en-US", "--window-size=1920,1080",
+        "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--enable-webgl", "--ignore-gpu-blocklist",
+        "--autoplay-policy=no-user-gesture-required"],
     });
   }
   return browser;
+}
+// ---------- real-Chrome profile (stream/worker browser) ----------
+// UA + client hints are derived from the ACTUAL Chromium build so version
+// numbers never disagree (a mismatched UA is itself a bot signal).
+function chromeProfile(br) {
+  const full = (br && br.version && br.version()) || "131.0.6778.33";
+  const major = String(full).split(".")[0] || "131";
+  return {
+    full, major,
+    ua: `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`,
+    secChUa: `"Google Chrome";v="${major}", "Chromium";v="${major}", "Not_A Brand";v="24"`,
+  };
+}
+async function makeContext(br, opts = {}) {
+  const prof = chromeProfile(br);
+  const context = await br.newContext({
+    viewport: { width: 1280, height: 800 },
+    screen: { width: 1920, height: 1080 },
+    deviceScaleFactor: 1,
+    isMobile: false,
+    hasTouch: false,
+    colorScheme: "light",
+    reducedMotion: "no-preference",
+    forcedColors: "none",
+    locale: "en-US",
+    timezoneId: "Asia/Dhaka",
+    userAgent: prof.ua,
+    extraHTTPHeaders: {
+      "sec-ch-ua": prof.secChUa,
+      "sec-ch-ua-mobile": "?0",
+      "sec-ch-ua-platform": '"Windows"',
+      "accept-language": "en-US,en;q=0.9",
+    },
+    ...opts,
+  });
+  await context.addInitScript((prof) => {
+    const def = (obj, prop, value) => {
+      try { Object.defineProperty(obj, prop, { get: () => value, configurable: true }); } catch {}
+    };
+    // webdriver: remove from prototype chain entirely (not just undefined)
+    try { delete Object.getPrototypeOf(navigator).webdriver; } catch {}
+    def(navigator, "webdriver", undefined);
+    def(navigator, "platform", "Win32");
+    def(navigator, "vendor", "Google Inc.");
+    def(navigator, "product", "Gecko");
+    def(navigator, "language", "en-US");
+    def(navigator, "languages", ["en-US", "en"]);
+    def(navigator, "hardwareConcurrency", 8);
+    def(navigator, "deviceMemory", 8);
+    def(navigator, "maxTouchPoints", 0);
+    def(navigator, "pdfViewerEnabled", true);
+    // userAgentData consistent with UA + sec-ch-ua headers
+    const brands = [
+      { brand: "Google Chrome", version: prof.major },
+      { brand: "Chromium", version: prof.major },
+      { brand: "Not_A Brand", version: "24" },
+    ];
+    const fullBrands = brands.map((b) => ({ brand: b.brand, version: b.brand === "Not_A Brand" ? "24.0.0.0" : prof.full }));
+    def(navigator, "userAgentData", {
+      brands, mobile: false, platform: "Windows",
+      getHighEntropyValues: async (hints) => {
+        const out = { brands, mobile: false, platform: "Windows" };
+        for (const h of hints || []) {
+          if (h === "fullVersionList") out.fullVersionList = fullBrands;
+          else if (h === "uaFullVersion") out.uaFullVersion = prof.full;
+          else if (h === "platformVersion") out.platformVersion = "15.0.0";
+          else if (h === "architecture") out.architecture = "x86";
+          else if (h === "bitness") out.bitness = "64";
+          else if (h === "model") out.model = "";
+          else if (h === "wow64") out.wow64 = false;
+        }
+        return out;
+      },
+      toJSON: () => ({ brands, mobile: false, platform: "Windows" }),
+    });
+    // plugins / mimeTypes: the 5 built-in PDF plugins real Chrome reports
+    const pluginNames = ["PDF Viewer", "Chrome PDF Viewer", "Chromium PDF Viewer", "Microsoft Edge PDF Viewer", "WebKit built-in PDF"];
+    const plugins = pluginNames.map((name) => {
+      const pl = { name, filename: "internal-pdf-viewer", description: "Portable Document Format", length: 2 };
+      pl[0] = { type: "application/pdf", suffixes: "pdf", description: "Portable Document Format" };
+      pl[1] = { type: "text/pdf", suffixes: "pdf", description: "Portable Document Format" };
+      return pl;
+    });
+    pluginNames.forEach((n, i) => { plugins[n] = plugins[i]; });
+    plugins.item = (i) => plugins[i] || null;
+    plugins.namedItem = (n) => plugins[n] || null;
+    plugins.refresh = () => {};
+    def(navigator, "plugins", plugins);
+    const mimes = [
+      { type: "application/pdf", suffixes: "pdf", description: "Portable Document Format" },
+      { type: "text/pdf", suffixes: "pdf", description: "Portable Document Format" },
+    ];
+    mimes.forEach((m) => { mimes[m.type] = m; });
+    mimes.item = (i) => mimes[i] || null;
+    mimes.namedItem = (n) => mimes[n] || null;
+    def(navigator, "mimeTypes", mimes);
+    // window.chrome like a real install
+    if (!window.chrome) window.chrome = {};
+    window.chrome.runtime = window.chrome.runtime || {};
+    window.chrome.loadTimes = window.chrome.loadTimes || function () { return {}; };
+    window.chrome.csi = window.chrome.csi || function () { return {}; };
+    window.chrome.app = window.chrome.app || { isInstalled: false, InstallState: { DISABLED: "disabled", INSTALLED: "installed", NOT_INSTALLED: "not_installed" }, RunningState: { CANNOT_RUN: "cannot_run", READY_TO_RUN: "ready_to_run", RUNNING: "running" } };
+    // permissions: notifications answer must match Notification.permission
+    try {
+      const origQuery = navigator.permissions.query.bind(navigator.permissions);
+      navigator.permissions.query = (params) => {
+        if (params && params.name === "notifications") {
+          return Promise.resolve({ state: (window.Notification && Notification.permission) || "default", onchange: null });
+        }
+        return origQuery(params);
+      };
+    } catch {}
+    // screen: 1920x1080 desktop, taskbar eats 40px
+    def(window.screen, "width", 1920);
+    def(window.screen, "height", 1080);
+    def(window.screen, "availWidth", 1920);
+    def(window.screen, "availHeight", 1040);
+    def(window.screen, "colorDepth", 24);
+    def(window.screen, "pixelDepth", 24);
+    def(window, "devicePixelRatio", 1);
+    // connection like a normal broadband line
+    if (navigator.connection) {
+      def(navigator.connection, "effectiveType", "4g");
+      def(navigator.connection, "rtt", 50);
+      def(navigator.connection, "downlink", 10);
+      def(navigator.connection, "saveData", false);
+    }
+    // WebGL: hide SwiftShader behind a common Intel ANGLE identity
+    const patchGL = (proto) => {
+      if (!proto) return;
+      const orig = proto.getParameter;
+      proto.getParameter = function (param) {
+        if (param === 37445) return "Intel Inc."; // UNMASKED_VENDOR_WEBGL
+        if (param === 37446) return "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)"; // UNMASKED_RENDERER_WEBGL
+        if (param === 7936) return "WebKit"; // VENDOR
+        if (param === 7937) return "WebKit WebGL"; // RENDERER
+        return orig.call(this, param);
+      };
+    };
+    try { patchGL(window.WebGLRenderingContext && WebGLRenderingContext.prototype); } catch {}
+    try { patchGL(window.WebGL2RenderingContext && WebGL2RenderingContext.prototype); } catch {}
+  }, prof);
+  return context;
 }
 async function openBrowserSession(app, who, mode) {
   if (liveSessions.size >= MAX_SESSIONS) throw new Error("Server busy — ekhon max session cholche, ektu pore try koro");
@@ -306,18 +458,7 @@ async function openBrowserSession(app, who, mode) {
     try { storageState = decryptJSON(app.sessionEnc); } catch { throw new Error("Saved session decrypt hoyni — admin ke abar connect korte bolo"); }
   }
   if (mode === "user" && !storageState) throw new Error("Ei app ekhono connect kora hoyni — admin age login kore session save korbe");
-  const context = await br.newContext({
-    viewport: { width: 1280, height: 800 },
-    storageState,
-    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    locale: "en-US", timezoneId: "Asia/Dhaka",
-  });
-  await context.addInitScript(() => {
-    Object.defineProperty(navigator, "webdriver", { get: () => undefined });
-    Object.defineProperty(navigator, "languages", { get: () => ["en-US", "en"] });
-    Object.defineProperty(navigator, "plugins", { get: () => [1, 2, 3, 4, 5] });
-    window.chrome = window.chrome || { runtime: {} };
-  });
+  const context = await makeContext(br, { viewport: { width: 1280, height: 800 }, storageState });
   const page = await context.newPage();
   const session = {
     id: uid(), appId: app.id, appName: app.name, username: who.username, role: who.role,
@@ -472,6 +613,48 @@ function proxyPrefix(appId, host, app) {
   const appHost = new URL(app.url).hostname;
   return host && host !== appHost ? `/proxy/${appId}/@${host}` : `/proxy/${appId}`;
 }
+const REDIRECT_PARAM_KEYS = ["continue", "redirect_uri", "redirect", "next", "returnUrl", "return_url", "returnTo", "return_to", "callback", "callbackUrl", "callback_url"];
+function redirectParamIsProxyOrLocal(value) {
+  if (!value) return false;
+  let v = String(value);
+  // Peel up to two layers of percent-encoding (double-encoded continue).
+  for (let i = 0; i < 2; i++) {
+    if (/\/proxy\//i.test(v) || /(^|[/:@.])(localhost|127\.0\.0\.1)([:/]|$)/i.test(v)) return true;
+    try { const d = decodeURIComponent(v); if (d === v) break; v = d; } catch { break; }
+  }
+  return /\/proxy\//i.test(v) || /(^|[/:@.])(localhost|127\.0\.0\.1)([:/]|$)/i.test(v);
+}
+// OAuth/login continue params must point at the REAL target URL, never at
+// the proxy/localhost origin (Google returns Error 400 for a foreign
+// continue domain, e.g. continue=http://localhost:3100/proxy/<id>/).
+// Any continue/redirect param mentioning /proxy/ or localhost is forced
+// back to the app origin (https://flow.google.com/ for Flow apps).
+function sanitizeRedirectParams(u, app) {
+  const appUrl = new URL(app.url);
+  const safe = appUrl.origin + "/";
+  for (const key of REDIRECT_PARAM_KEYS) {
+    const values = u.searchParams.getAll(key);
+    if (!values.length) continue;
+    if (values.some(redirectParamIsProxyOrLocal)) u.searchParams.set(key, safe);
+  }
+  return u;
+}
+// Flow's JS often builds the sign-in URL as a literal
+// "https://accounts.google.com/ServiceLogin?continue=" + location.href and
+// assigns it to location.href, escaping every client-side hook. Pointing
+// that literal at the proxy keeps the navigation same-origin, where the
+// server sanitizes continue before it reaches Google.
+function rewriteGoogleSignInLiterals(text, app) {
+  const safe = new URL(app.url).origin + "/";
+  let out = text.replace(/https?:\\?\/\\?\/accounts\.google\.com(?=\\?\/(?:ServiceLogin|v3\\?\/signin|o\\?\/oauth2))/g,
+    `/proxy/${app.id}/@accounts.google.com`);
+  out = out.replace(/\/\/accounts\.google\.com(?=\/(?:ServiceLogin|v3\/signin|o\/oauth2))/g,
+    `/proxy/${app.id}/@accounts.google.com`);
+  // Literal bad continue values baked into HTML/JS/JSON.
+  out = out.replace(/([?&](?:continue|redirect_uri|redirect|next|returnUrl|return_url)=)(?:https?%3A%2F%2F(?:localhost|127\.0\.0\.1)[^"'&\s\\]*|https?:\/\/(?:localhost|127\.0\.0\.1)[^"'&\s]*|[^"'&\s]*%2Fproxy%2F[^"'&\s\\]*|[^"'&\s]*\/proxy\/[^"'&\s]*)/gi,
+    (all, pre) => pre + encodeURIComponent(safe));
+  return out;
+}
 function rewriteProxyUrl(raw, app, currentHost) {
   // Returns a proxied path for absolute/relative-to-root URLs on allowed hosts.
   try {
@@ -479,18 +662,10 @@ function rewriteProxyUrl(raw, app, currentHost) {
     const appUrl = new URL(app.url);
     const u = new URL(raw, `${appUrl.protocol}//${currentHost || appUrl.hostname}`);
     if (!["http:", "https:"].includes(u.protocol)) return raw;
-    if (!hostAllowed(app, u.hostname)) return raw; // external links stay external
-    // OAuth/login continue params must point at the REAL target URL, not the
-    // proxy URL (Google returns Error 400 for a foreign continue domain).
-    for (const key of ["continue","redirect_uri","redirect","next","returnUrl","return_url"]) {
-      const v = u.searchParams.get(key);
-      if (v && v.includes(`/proxy/${app.id}/`)) {
-        const rest = v.split(`/proxy/${app.id}/`)[1] || "";
-        const hm = rest.match(/^@([^/]+)(\/.*)?$/);
-        const orig = hm ? `https://${hm[1]}${hm[2] || "/"}` : new URL("/" + rest, appUrl.origin).toString();
-        u.searchParams.set(key, orig);
-      }
-    }
+    sanitizeRedirectParams(u, app);
+    // Already a proxy path: keep it (params now sanitized), never double-prefix.
+    if (u.pathname.startsWith("/proxy/")) return u.pathname + u.search + u.hash;
+    if (!hostAllowed(app, u.hostname)) return u.toString(); // external links stay external, but sanitized
     return proxyPrefix(app.id, u.hostname, app) + u.pathname + u.search + u.hash;
   } catch { return raw; }
 }
@@ -534,30 +709,76 @@ new MutationObserver(clean).observe(document.documentElement,{childList:true,sub
 window.addEventListener("load",clean);setInterval(clean,1500);
 })();</script>`;
   return banner + hideUI + `<script>(function(){
-var PREFIX=${JSON.stringify(prefix)},APPID=${JSON.stringify(app.id)},APPURL=${JSON.stringify(app.url)};
+var PREFIX=${JSON.stringify(prefix)},APPID=${JSON.stringify(app.id)},APPURL=${JSON.stringify(appHost === "flow.google.com" ? "https://flow.google.com/" : app.url)};
 try{var seed=${JSON.stringify(seed)};var flag="sg-seeded-"+APPID;
 if(seed.length&&!sessionStorage.getItem(flag)){seed.forEach(function(i){try{localStorage.setItem(i.name,i.value)}catch(e){}});sessionStorage.setItem(flag,"1");}}catch(e){}
-function rw(u){try{if(typeof u!=="string")return u;
-if(u.startsWith("/api/"))return u;if(u.startsWith("/")&&!u.startsWith("//")&&!u.startsWith("/proxy/"))return PREFIX+u;
+var RKEYS=["continue","redirect_uri","redirect","next","returnUrl","return_url","returnTo","return_to","callback","callbackUrl","callback_url"];
+function badRedir(v){if(!v)return false;v=String(v);
+for(var i=0;i<2;i++){if(/\/proxy\//i.test(v)||/(^|[/:@.])(localhost|127\.0\.0\.1)([:/]|$)/i.test(v))return true;
+try{var d=decodeURIComponent(v);if(d===v)break;v=d;}catch(e){break;}}
+return /\/proxy\//i.test(v)||/(^|[/:@.])(localhost|127\.0\.0\.1)([:/]|$)/i.test(v);}
+function cleanParams(x){try{RKEYS.forEach(function(k){var vs=x.searchParams.getAll(k);
+if(vs.length&&vs.some(badRedir))x.searchParams.set(k,APPURL);});}catch(e){}return x;}
+function hasBadParam(x){try{return RKEYS.some(function(k){return x.searchParams.getAll(k).some(badRedir);});}catch(e){return false;}}
+function rw(u){try{if(typeof u!=="string")u=String(u);
+if(!u||u.startsWith("data:")||u.startsWith("blob:")||u.startsWith("javascript:")||u.startsWith("#")||u.startsWith("mailto:")||u.startsWith("tel:"))return u;
+if(u.startsWith("//"))u=location.protocol+u;
 var x=new URL(u,location.href);
-if((x.protocol==="http:"||x.protocol==="https:")&&x.host!==location.host){return "/proxy/"+APPID+"/@"+x.host+x.pathname+x.search+x.hash;}
+if(x.protocol!=="http:"&&x.protocol!=="https:")return u;
+cleanParams(x);
+if(x.host===location.host&&x.pathname.startsWith("/proxy/"))return x.pathname+x.search+x.hash;
+if(x.host!==location.host){return "/proxy/"+APPID+"/@"+x.host+x.pathname+x.search+x.hash;}
+if(!/^\/(api|admin|studio|flow)(\/|$)/.test(x.pathname)){return PREFIX+x.pathname+x.search+x.hash;}
 return u;}catch(e){return u}}
-var of=window.fetch;window.fetch=function(i,o){try{if(typeof i==="string")i=rw(i);else if(i&&i.url)i=new Request(rw(i.url),i);}catch(e){}return of.call(this,i,o)};
+var of=window.fetch;window.fetch=function(i,o){try{if(typeof i==="string"||i instanceof URL)i=rw(String(i));else if(i&&i.url){var nu=rw(i.url);if(nu!==i.url){try{i=new Request(nu,i);}catch(e){i=nu;}}}}catch(e){}return of.call(this,i,o)};
 var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=rw(u);return xo.apply(this,arguments)};
+if(navigator.sendBeacon){var ob=navigator.sendBeacon.bind(navigator);navigator.sendBeacon=function(u,d){return ob(rw(u),d)};}
 var OW=window.WebSocket;window.WebSocket=function(u,p){try{var x=new URL(u,location.href);
 if(x.host!==location.host||x.pathname.startsWith("/proxy/")===false){var proto=location.protocol==="https:"?"wss:":"ws:";
 u=proto+"//"+location.host+PREFIX+x.pathname+x.search;}}catch(e){}
 return p?new OW(u,p):new OW(u)};window.WebSocket.prototype=OW.prototype;
 ["pushState","replaceState"].forEach(function(k){var orig=history[k];history[k]=function(s,t,u){if(u)u=rw(String(u));return orig.call(this,s,t,u)}});
-var _open=window.open;window.open=function(u){try{var x=new URL(u,location.href);if(x.hostname==="accounts.google.com"){x.searchParams.set("continue",APPURL);u="/proxy/"+APPID+"/@accounts.google.com"+x.pathname+x.search;}}catch(err){}return _open.call(window,u)};
+var _open=window.open;window.open=function(u){try{if(u){var x=new URL(u,location.href);
+if(x.hostname==="accounts.google.com"||hasBadParam(x))u=rw(String(u));}}catch(err){}
+return _open.apply(window,arguments.length?[u].concat([].slice.call(arguments,1)):arguments)};
 document.addEventListener("click",function(e){var t=e.target.closest&&e.target.closest("button,a");if(t&&/create with google flow|sign in with google/i.test(t.textContent||"")){e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();location.href="/proxy/"+APPID+"/@accounts.google.com/ServiceLogin?continue="+encodeURIComponent(APPURL);return;}},true);
-document.addEventListener("submit",function(e){var f=e.target;if(f&&f.action){try{var x=new URL(f.action);if(x.host!==location.host)f.action="/proxy/"+APPID+"/@"+x.host+x.pathname+x.search;}catch(err){}}},true);
-document.addEventListener("click",function(e){var a=e.target.closest&&e.target.closest("a[href]");if(!a)return;
-var h=a.getAttribute("href");if(!h)return;
-try{var x=new URL(h,location.href);
-if(x.hostname==="accounts.google.com"){["continue","redirect_uri","redirect","next"].forEach(function(k){var v=x.searchParams.get(k);if(v&&v.indexOf("/proxy/")>-1)x.searchParams.set(k,APPURL);});
-a.setAttribute("href","/proxy/"+APPID+"/@accounts.google.com"+x.pathname+x.search+x.hash);return;}}catch(err){}
-if(h.startsWith("/")&&!h.startsWith("/proxy/"))a.setAttribute("href",PREFIX+h);},true);
+function fixForm(f,sub){try{var a=(sub&&sub.formAction)||f.getAttribute("action")||f.action;if(a){var r=rw(a);if(sub&&sub.formAction)sub.formAction=r;else f.action=r;}
+f.querySelectorAll("input[name]").forEach(function(inp){if(RKEYS.indexOf(inp.name)>-1&&badRedir(inp.value))inp.value=APPURL;});}catch(err){}}
+document.addEventListener("submit",function(e){fixForm(e.target,e.submitter);},true);
+var _fs=HTMLFormElement.prototype.submit;HTMLFormElement.prototype.submit=function(){fixForm(this);return _fs.call(this)};
+if(HTMLFormElement.prototype.requestSubmit){var _fr=HTMLFormElement.prototype.requestSubmit;HTMLFormElement.prototype.requestSubmit=function(sub){fixForm(this,sub);return _fr.call(this,sub)};}
+function fixAnchor(a){try{var h=a.getAttribute("href");if(!h||h.startsWith("#")||h.startsWith("javascript:")||h.startsWith("mailto:")||h.startsWith("tel:"))return;
+var x=new URL(h,location.href);
+if(x.hostname==="accounts.google.com"||hasBadParam(x)||(x.host===location.host&&!x.pathname.startsWith("/proxy/")&&!/^\/(api|admin|studio|flow)(\/|$)/.test(x.pathname))){
+var r=rw(h);if(r!==h)a.setAttribute("href",r);}}catch(err){}}
+document.addEventListener("click",function(e){var a=e.target.closest&&e.target.closest("a[href]");if(a)fixAnchor(a);},true);
+// Proactively clean anchor/form URLs already in the DOM, so a later
+// location.href = a.href (or a default click) never carries a
+// localhost/proxy continue to Google.
+function scanDom(){try{document.querySelectorAll("a[href]").forEach(fixAnchor);
+document.querySelectorAll("form[action]").forEach(function(f){fixForm(f);});}catch(e){}}
+try{new MutationObserver(scanDom).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["href","action"]});}catch(e){}
+window.addEventListener("load",scanDom);setInterval(scanDom,2000);
+// Intercept JS setting a.href / form.action directly.
+try{var ahd=Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype,"href");
+if(ahd&&ahd.set&&ahd.configurable){Object.defineProperty(HTMLAnchorElement.prototype,"href",{configurable:true,enumerable:ahd.enumerable,
+get:ahd.get,set:function(v){try{var x=new URL(v,location.href);
+if(x.hostname==="accounts.google.com"||hasBadParam(x))v=rw(String(v));}catch(e){}return ahd.set.call(this,v);}});}}catch(e){}
+try{var fad=Object.getOwnPropertyDescriptor(HTMLFormElement.prototype,"action");
+if(fad&&fad.set&&fad.configurable){Object.defineProperty(HTMLFormElement.prototype,"action",{configurable:true,enumerable:fad.enumerable,
+get:fad.get,set:function(v){return fad.set.call(this,rw(String(v)));}});}}catch(e){}
+// Location assignments: Location.href/assign/replace are unforgeable in
+// browsers, so use the Navigation API where available to cancel a
+// navigation to accounts.google.com (or any bad continue) and re-issue
+// it through the proxy with continue=APPURL. Same-origin proxy
+// navigations are additionally sanitized server-side before upstream.
+try{if(window.navigation&&navigation.addEventListener){var navBusy=false;
+navigation.addEventListener("navigate",function(e){try{if(navBusy)return;
+var dest=new URL(e.destination.url);
+if(dest.hostname==="accounts.google.com"||hasBadParam(dest)){
+var target=rw(dest.href);
+if(target!==dest.href&&e.cancelable){e.preventDefault();navBusy=true;
+setTimeout(function(){navBusy=false;location.href=target;},0);}}}catch(err){}});}}catch(e){}
 })();</script>`;
 }
 async function handleProxy(req, res, url) {
@@ -612,6 +833,9 @@ async function handleProxy(req, res, url) {
   const appUrl = new URL(app.url);
   const targetOrigin = `${appUrl.protocol}//${targetHost === appUrl.hostname ? appUrl.host : targetHost}`;
   const target = new URL(rest + url.search, targetOrigin);
+  // Never forward a localhost/proxy continue to Google (Error 400):
+  // clean it here even if client-side interception was bypassed.
+  sanitizeRedirectParams(target, app);
   const jar = proxyJar(app, auth.username);
 
   const headers = {};
@@ -621,8 +845,13 @@ async function handleProxy(req, res, url) {
     headers[k] = v;
   }
   headers["cookie"] = jarCookieHeader(jar, target);
-  headers["origin"] = targetOrigin;
-  headers["referer"] = target.toString();
+  if (!["GET","HEAD"].includes(req.method)) headers["origin"] = targetOrigin; else delete headers["origin"];
+  try { const ref = req.headers.referer ? new URL(req.headers.referer) : null;
+    const rm = ref && ref.pathname.match(new RegExp("^/proxy/"+app.id+"(?:/@([^/]+))?(/.*)?$"));
+    headers["referer"] = rm ? sanitizeRedirectParams(new URL(`${appUrl.protocol}//${rm[1]||appUrl.hostname}${rm[2]||"/"}${ref.search}`), app).toString() : targetOrigin + "/";
+  } catch { headers["referer"] = targetOrigin + "/"; }
+  headers["sec-fetch-site"] = "same-origin"; headers["sec-fetch-mode"] = req.headers["sec-fetch-mode"] || "cors";
+  headers["sec-fetch-dest"] = req.headers["sec-fetch-dest"] || "empty";
   let body;
   if (!["GET", "HEAD"].includes(req.method)) {
     body = await new Promise((resolve) => {
@@ -630,6 +859,17 @@ async function handleProxy(req, res, url) {
       req.on("data", (c) => { size += c.length; if (size < 25_000_000) chunks.push(c); });
       req.on("end", () => resolve(Buffer.concat(chunks)));
     });
+    // Form posts can carry a hidden continue=localhost/proxy field.
+    if (body && /application\/x-www-form-urlencoded/i.test(req.headers["content-type"] || "")) {
+      try {
+        const params = new URLSearchParams(body.toString("utf8"));
+        let changed = false;
+        for (const key of REDIRECT_PARAM_KEYS) {
+          if (params.getAll(key).some(redirectParamIsProxyOrLocal)) { params.set(key, appUrl.origin + "/"); changed = true; }
+        }
+        if (changed) body = Buffer.from(params.toString());
+      } catch {}
+    }
   }
   let upstream;
   try {
@@ -656,10 +896,13 @@ async function handleProxy(req, res, url) {
     if (ctype.includes("text/html")) {
       text = text.replace(/(href|src|action)=("|')(\/[^"']*)\2/g, (all, attr, q, val) => `${attr}=${q}${rewriteProxyUrl(val, app, targetHost)}${q}`);
       text = text.replace(/(href|src|action)=("|')(https?:\/\/[^"']+)\2/g, (all, attr, q, val) => `${attr}=${q}${rewriteProxyUrl(val, app, targetHost)}${q}`);
+      text = rewriteGoogleSignInLiterals(text, app);
       const script = proxyInjectScript(app, jar, targetHost, auth.role === 'admin', auth.username);
-      text = text.includes("</head>") ? text.replace("</head>", script + "</head>") : script + text;
+      text = /<head[^>]*>/i.test(text) ? text.replace(/<head[^>]*>/i, (m0)=>m0+script) : script + text;
     } else if (ctype.includes("text/css")) {
       text = text.replace(/url\((\/[^)]+)\)/g, (all, val) => `url(${rewriteProxyUrl(val.replace(/["']/g, ""), app, targetHost)})`);
+    } else if (/javascript|application\/json/.test(ctype)) {
+      text = rewriteGoogleSignInLiterals(text, app);
     }
     const buf = Buffer.from(text);
     outHeaders["content-length"] = buf.length;
@@ -810,11 +1053,7 @@ async function runStudioJob(job) {
 
 async function executeReelovio(job, app) {
   const br = await getBrowser();
-  const context = await br.newContext({
-    viewport: { width: 1440, height: 950 },
-    storageState: decryptJSON(app.sessionEnc),
-    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-  });
+  const context = await makeContext(br, { viewport: { width: 1440, height: 950 }, storageState: decryptJSON(app.sessionEnc) });
   try {
     const page = await context.newPage();
     await page.goto(app.url || "https://flow.reelovio.com/", { waitUntil: "domcontentloaded", timeout: 90000 });
@@ -890,11 +1129,7 @@ async function getWorkerPage(job, app) {
   let w = workerPool.get(key);
   if (w && !w.page.isClosed()) return w.page;
   const br = await getBrowser();
-  const context = await br.newContext({
-    viewport: { width: 1280, height: 900 },
-    storageState: decryptJSON(app.sessionEnc),
-    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-  });
+  const context = await makeContext(br, { viewport: { width: 1280, height: 900 }, storageState: decryptJSON(app.sessionEnc) });
   const page = await context.newPage();
   await page.goto(app.url || "https://muse.ai/", { waitUntil: "domcontentloaded", timeout: 60000 });
   workerPool.set(key, { context, page });
@@ -967,7 +1202,7 @@ async function keepaliveOnce() {
     let ctx;
     try {
       const br = await getBrowser();
-      ctx = await br.newContext({ storageState: decryptJSON(app.sessionEnc) });
+      ctx = await makeContext(br, { storageState: decryptJSON(app.sessionEnc) });
       const pg = await ctx.newPage();
       await pg.goto(app.url, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
       await pg.waitForTimeout(3000);
@@ -1393,7 +1628,7 @@ if (p.startsWith("/api/service/jobs")) {
         if (!app) return sendJson(res, 404, { error: "App nai" });
         if (!app.sessionEnc) return sendJson(res, 400, { error: "Age connect/import koro" });
         const br = await getBrowser();
-        const ctx = await br.newContext({ storageState: decryptJSON(app.sessionEnc), viewport: { width: 1280, height: 800 } });
+        const ctx = await makeContext(br, { storageState: decryptJSON(app.sessionEnc), viewport: { width: 1280, height: 800 } });
         try {
           const page = await ctx.newPage();
           await page.goto(app.url, { waitUntil: "domcontentloaded", timeout: 45000 });
