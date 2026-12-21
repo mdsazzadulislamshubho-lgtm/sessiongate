@@ -553,9 +553,24 @@ function publicApp(app) {
 // user's own browser (smooth, no video stream) while cookies never leave the
 // server: Set-Cookie is stripped and kept in a per-user server-side jar.
 const proxyJars = new Map(); // username|appId -> {cookies: Map, seededAt}
+function isFlowApp(app) {
+  try { return app.kind === "flow" || new URL(app.url).hostname === "flow.google.com"; }
+  catch { return app.kind === "flow"; }
+}
 function proxyJar(app, username) {
   const key = username + "|" + app.id;
   let jar = proxyJars.get(key);
+  // Jar seeded before the master session was saved (empty/stale) must not
+  // stick forever: that sent Flow proxy to the public /about landing even
+  // after Session Save. Reseed when the session is newer than the jar, or
+  // when a connected app's jar has no cookies at all.
+  if (jar && app.sessionEnc) {
+    const sessionAt = Date.parse(app.connectedAt || "") || 0;
+    if (jar.cookies.size === 0 || sessionAt > (jar.seededAt || 0)) {
+      proxyJars.delete(key);
+      jar = null;
+    }
+  }
   if (!jar) {
     jar = { cookies: new Map(), seededAt: Date.now() };
     if (app.sessionEnc) {
@@ -682,6 +697,10 @@ function rewriteProxyUrl(raw, app, currentHost) {
     const u = new URL(raw, `${appUrl.protocol}//${currentHost || appUrl.hostname}`);
     if (!["http:", "https:"].includes(u.protocol)) return raw;
     sanitizeRedirectParams(u, app);
+    // Connected Flow: public /about landing link/redirect workspace root-e jabe.
+    if (isFlowApp(app) && app.sessionEnc && u.hostname === "flow.google.com" && /^\/about\/?$/.test(u.pathname)) {
+      return `/proxy/${app.id}/?__sg_ws=1`;
+    }
     // Already a proxy path: keep it (params now sanitized), never double-prefix.
     if (u.pathname.startsWith("/proxy/")) return u.pathname + u.search + u.hash;
     if (!hostAllowed(app, u.hostname)) return u.toString(); // external links stay external, but sanitized
@@ -695,7 +714,9 @@ function proxyInjectScript(app, jar, currentHost, isAdmin, username) {
     try { return new URL(o.origin).hostname === (currentHost || appHost); } catch { return false; }
   }).flatMap((o) => o.localStorage || []);
   var banner="";
-  if (isAdmin) {
+  // Save banner shudhu admin + ekhono connected na hole. Connected app-e
+  // (ba non-admin user-er jonno) banner dekhabe na.
+  if (isAdmin && !app.sessionEnc) {
     banner = `<script>window.addEventListener("load",function(){
 var bar=document.createElement("div");
 bar.style.cssText="position:fixed;left:50%;transform:translateX(-50%);bottom:18px;z-index:2147483647;background:#141a30;color:#eef1ff;border:1px solid #7c5cff;border-radius:14px;padding:10px 14px;font-family:system-ui;display:flex;gap:10px;align-items:center;box-shadow:0 12px 40px rgba(0,0,0,.5)";
@@ -728,7 +749,11 @@ new MutationObserver(clean).observe(document.documentElement,{childList:true,sub
 window.addEventListener("load",clean);setInterval(clean,1500);
 })();</script>`;
   return banner + hideUI + `<script>(function(){
-var PREFIX=${JSON.stringify(prefix)},APPID=${JSON.stringify(app.id)},APPURL=${JSON.stringify(appHost === "flow.google.com" ? "https://flow.google.com/" : app.url)};
+var PREFIX=${JSON.stringify(prefix)},APPID=${JSON.stringify(app.id)},APPURL=${JSON.stringify(appHost === "flow.google.com" ? "https://flow.google.com/" : app.url)},SGFLOWWS=${JSON.stringify(isFlowApp(app) && !!app.sessionEnc)};
+// Connected Flow session thakle public /about landing-e thakbe na:
+// workspace root-e pathiye dao (server-side redirect-er backup).
+try{if(SGFLOWWS&&/\\/about\\/?$/.test(location.pathname)&&location.pathname.indexOf("/proxy/")===0&&location.search.indexOf("__sg_ws")<0){
+location.replace("/proxy/"+APPID+"/?__sg_ws=1");}}catch(e){}
 try{var seed=${JSON.stringify(seed)};var flag="sg-seeded-"+APPID;
 if(seed.length&&!sessionStorage.getItem(flag)){seed.forEach(function(i){try{localStorage.setItem(i.name,i.value)}catch(e){}});sessionStorage.setItem(flag,"1");}}catch(e){}
 var OURL=window.URL;
@@ -870,7 +895,7 @@ async function handleProxy(req, res, url) {
   }
   if (!app.sessionEnc && auth.role !== "admin") { res.writeHead(409, { "content-type": "text/html" }); res.end("<h2>Age admin Connect kore session save korbe, tarpor proxy cholbe.</h2>"); return true; }
   let rest = m[2] || "/";
-  if (rest === "/" && !app.sessionEnc) {
+  if (rest === "/" && !app.sessionEnc && !isFlowApp(app)) {
     // Before connection, land on the app's login/start path. Once connected,
     // "/" is the real dashboard and must be served as-is.
     const start = new URL(app.url);
@@ -884,13 +909,32 @@ async function handleProxy(req, res, url) {
   const hostMatch = rest.match(/^\/@([^/]+)(\/.*)?$/);
   if (hostMatch) { targetHost = hostMatch[1]; rest = hostMatch[2] || "/"; }
   if (!hostAllowed(app, targetHost)) { res.writeHead(403); res.end("domain not allowed"); return true; }
+  const flowConnected = isFlowApp(app) && !!app.sessionEnc;
+  // Connected Flow proxy root = flow.google.com/ workspace, kokhonoi /about
+  // public landing na. Direct /about eleo workspace root-e pathao
+  // (__sg_ws=done holo loop-guard fallback, tokhon upstream-i serve hobe).
+  if (flowConnected && targetHost === "flow.google.com" && /^\/about\/?$/.test(rest)
+      && ["GET", "HEAD"].includes(req.method) && url.searchParams.get("__sg_ws") !== "done") {
+    res.writeHead(302, { location: `/proxy/${app.id}/?__sg_ws=1` });
+    res.end();
+    return true;
+  }
   const appUrl = new URL(app.url);
-  const targetOrigin = `${appUrl.protocol}//${targetHost === appUrl.hostname ? appUrl.host : targetHost}`;
-  const target = new URL(rest + url.search, targetOrigin);
+  let upstreamSearch = url.search;
+  if (flowConnected && rest === "/") {
+    targetHost = "flow.google.com";
+    const sp = new URLSearchParams(url.search);
+    sp.delete("__sg_ws");
+    upstreamSearch = sp.toString() ? "?" + sp.toString() : "";
+  }
+  const targetOrigin = flowConnected && rest === "/"
+    ? "https://flow.google.com"
+    : `${appUrl.protocol}//${targetHost === appUrl.hostname ? appUrl.host : targetHost}`;
+  const target = new URL(rest + upstreamSearch, targetOrigin);
   // Never forward a localhost/proxy continue to Google (Error 400):
   // clean it here even if client-side interception was bypassed.
   sanitizeRedirectParams(target, app);
-  const jar = proxyJar(app, auth.username);
+  let jar = proxyJar(app, auth.username);
 
   const headers = {};
   for (const [k, v] of Object.entries(req.headers)) {
@@ -898,7 +942,6 @@ async function handleProxy(req, res, url) {
     if (k.startsWith("x-forwarded-") || k.startsWith("cf-") || k.startsWith("sec-fetch-") || k.startsWith("sec-ch-")) continue;
     headers[k] = v;
   }
-  headers["cookie"] = jarCookieHeader(jar, target);
   if (!["GET","HEAD"].includes(req.method)) headers["origin"] = targetOrigin; else delete headers["origin"];
   try { const ref = req.headers.referer ? new URL(req.headers.referer) : null;
     const rm = ref && ref.pathname.match(new RegExp("^/proxy/"+app.id+"(?:/@([^/]+))?(/.*)?$"));
@@ -926,24 +969,56 @@ async function handleProxy(req, res, url) {
       } catch {}
     }
   }
+  async function fetchUpstream(tgt) {
+    headers["cookie"] = jarCookieHeader(jar, tgt);
+    const up = await fetch(tgt, { method: req.method, headers, body, redirect: "manual" });
+    for (const sc of up.headers.getSetCookie ? up.headers.getSetCookie() : []) {
+      jarStoreSetCookie(jar, sc, tgt);
+    }
+    return up;
+  }
   let upstream;
   try {
-    upstream = await fetch(target, { method: req.method, headers, body, redirect: "manual" });
+    upstream = await fetchUpstream(target);
   } catch (e) {
     res.writeHead(502, { "content-type": "text/html" });
     console.error("proxy fetch failed", target.toString(), e.cause?.message || e.message);
     res.end(`<h2>Proxy error</h2><p>${e.cause?.message || e.message}</p><p>Stream mode diye try koro.</p>`);
     return true;
   }
-  for (const sc of upstream.headers.getSetCookie ? upstream.headers.getSetCookie() : []) {
-    jarStoreSetCookie(jar, sc, target);
+  // Session cookie thaka sotteo upstream /about-e redirect korle workspace
+  // root-e rewrite koro. Ekbar bounce-er poro /about ele jar fresh reseed
+  // kore server-side ekbar retry; tao hole loop na kore /about fallback.
+  let overrideLocation = null;
+  const isAboutRedirect = (up) => {
+    if (!flowConnected || !["GET", "HEAD"].includes(req.method)) return false;
+    if (up.status < 300 || up.status >= 400) return false;
+    const loc = up.headers.get("location");
+    if (!loc) return false;
+    try {
+      const lu = new URL(loc, target);
+      return lu.hostname === "flow.google.com" && /^\/about\/?$/.test(lu.pathname);
+    } catch { return false; }
+  };
+  if (isAboutRedirect(upstream)) {
+    const tries = Number(url.searchParams.get("__sg_ws") || 0) || 0;
+    if (target.pathname === "/" && tries >= 1) {
+      proxyJars.delete(auth.username + "|" + app.id);
+      jar = proxyJar(app, auth.username);
+      try { await upstream.body?.cancel(); } catch {}
+      try { upstream = await fetchUpstream(target); } catch { /* keep first response */ }
+      if (isAboutRedirect(upstream)) overrideLocation = `/proxy/${app.id}/about?__sg_ws=done`;
+    } else {
+      overrideLocation = `/proxy/${app.id}/?__sg_ws=1`;
+    }
   }
   const outHeaders = {};
   upstream.headers.forEach((v, k) => {
     if (["set-cookie", "content-security-policy", "content-security-policy-report-only", "x-frame-options", "content-encoding", "transfer-encoding", "content-length", "connection"].includes(k)) return;
     outHeaders[k] = v;
   });
-  if (outHeaders.location) outHeaders.location = rewriteProxyUrl(outHeaders.location, app, targetHost);
+  if (overrideLocation) outHeaders.location = overrideLocation;
+  else if (outHeaders.location) outHeaders.location = rewriteProxyUrl(outHeaders.location, app, targetHost);
   const ctype = upstream.headers.get("content-type") || "";
   const isText = /text\/html|text\/css|javascript|application\/json/.test(ctype);
   if (isText) {
@@ -1565,6 +1640,7 @@ if (p.startsWith("/api/service/jobs")) {
         app.cookieCount = state.cookies.length;
         app.connectedAt = new Date().toISOString();
         saveDb();
+        clearProxyJars(app.id);
         logEvent("session-save", `${app.name}: master session saved (${state.cookies.length} cookies)`);
         await closeBrowserSession(s.id);
         return sendJson(res, 200, { ok: true, cookieCount: state.cookies.length });
