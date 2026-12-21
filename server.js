@@ -34,7 +34,7 @@ const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 10);
 const IDLE_MS = Number(process.env.IDLE_MS || 15 * 60 * 1000);
 const HARD_MS = Number(process.env.HARD_MS || 2 * 60 * 60 * 1000);
 const ROOT = __dirname;
-const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, "data");
+const DATA_DIR = process.env.DATA_DIR || (fs.existsSync("/data") ? "/data" : path.join(ROOT, "data"));
 const DB_FILE = path.join(DATA_DIR, "db.json");
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
