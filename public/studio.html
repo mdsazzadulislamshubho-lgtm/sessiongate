@@ -1874,9 +1874,25 @@
                 <svg class="w-3.5 h-3.5 fill-current ml-0.5" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
               </div>
               <div id="gen-pct-${item.id}" class="absolute top-3 right-3.5 text-[13px] font-semibold text-white/95 drop-shadow">${item.progress || 1}%</div>
-              <div class="absolute inset-x-3 bottom-3 text-[11.5px] text-white/75 truncate">${escapeHTML(item.prompt)}</div>
+              <div class="absolute inset-x-3 bottom-3">
+                <div id="gen-stage-${item.id}" class="text-[11px] text-white/85 truncate">${escapeHTML(item.stage || 'generating')}</div>
+                <div class="text-[11.5px] text-white/60 truncate">${escapeHTML(item.prompt)}</div>
+                <div class="mt-1.5 h-1 rounded-full bg-white/20 overflow-hidden"><div id="gen-bar-${item.id}" class="h-full bg-white rounded-full transition-all duration-700" style="width:${item.progress || 1}%"></div></div>
+              </div>
             `;
             wsMediaGrid.appendChild(genCard);
+            return;
+          }
+
+          if (item.failed) {
+            const failCard = document.createElement('div');
+            failCard.className = `relative ${aspectClass} w-full rounded-[18px] overflow-hidden bg-[#1a1214] border border-red-500/40 shadow-xl p-4 flex flex-col justify-center gap-2`;
+            failCard.innerHTML = `
+              <div class="text-[13px] font-semibold text-red-300">Generation failed</div>
+              <div class="text-[12px] text-white/80 break-words">${escapeHTML(item.error || 'Generation failed')}</div>
+              <div class="text-[11.5px] text-emerald-300">${item.refunded ? 'Credit refund hoyeche ✓' : 'Credit refund check koro'}</div>
+              <div class="text-[11px] text-white/50 truncate">${escapeHTML(item.prompt)}</div>`;
+            wsMediaGrid.appendChild(failCard);
             return;
           }
 
@@ -1890,7 +1906,9 @@
 
           card.innerHTML = `
             <div class="relative ${aspectClass} w-full overflow-hidden bg-black cursor-pointer">
-              <img src="${item.thumb}" alt="${escapeHTML(item.prompt)}" class="w-full h-full object-cover ${state.prefs.soundOnHover && item.type === 'video' ? 'group-hover:scale-[1.04] transition duration-700' : ''}" />
+              ${(item.type === 'video' && /\.mp4(\?|$)|video/i.test(item.url || item.thumb || ''))
+                ? `<video src="${item.url || item.thumb}" controls playsinline preload="metadata" class="w-full h-full object-cover bg-black"></video>`
+                : `<img src="${item.thumb}" alt="${escapeHTML(item.prompt)}" class="w-full h-full object-cover ${state.prefs.soundOnHover && item.type === 'video' ? 'group-hover:scale-[1.04] transition duration-700' : ''}" />`}
               <span class="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-black/70 backdrop-blur-md text-[10.5px] font-medium text-white border border-white/10">
                 ${item.type === 'video' ? '▶ ' : ''}${escapeHTML(item.meta || item.model)}
               </span>
@@ -1913,7 +1931,8 @@
             ` : ''}
           `;
 
-          card.querySelector('img').addEventListener('click', () => openMediaPreviewModal(item));
+          const thumbEl = card.querySelector('img,video');
+          if (thumbEl && thumbEl.tagName === 'IMG') thumbEl.addEventListener('click', () => openMediaPreviewModal(item));
           card.querySelectorAll('[data-act]').forEach((b) => {
             b.addEventListener('click', (e) => {
               e.stopPropagation();
@@ -2015,35 +2034,62 @@
         state.activeGenerations.push(genEntry);
         renderWorkspace();
 
-        let pct = 1;
-        genEntry.timer = setInterval(() => {
-          pct = Math.min(95, pct + 2);
-          batchItems.forEach((b) => { b.progress = pct; const el = document.getElementById(`gen-pct-${b.id}`); if (el) el.textContent = `${pct}%`; });
-        }, 2000);
+        const setPct = (pct, stage) => {
+          const v = Math.max(1, Math.min(100, Math.round(Number(pct) || 1)));
+          batchItems.forEach((b) => {
+            b.progress = Math.max(b.progress || 1, v);
+            if (stage) b.stage = stage;
+            const el = document.getElementById(`gen-pct-${b.id}`); if (el) el.textContent = `${b.progress}%`;
+            const bar = document.getElementById(`gen-bar-${b.id}`); if (bar) bar.style.width = `${b.progress}%`;
+            const st = document.getElementById(`gen-stage-${b.id}`); if (st && stage) st.textContent = stage;
+          });
+        };
+        setPct(1, 'queued — worker browser khulche');
         (async () => {
           try {
             const r = await fetch('/api/studio/jobs', {method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({prompt: rawPrompt, mode: isVideo?'video':'image', submode: g.videoSubmode, aspect, model: isVideo?'Lower Priority':g.imageModel, resolution: g.videoRes, duration: g.videoLength, count, refs: window.__sgRefs||[]})});
-            const d = await r.json();
+            const d = await r.json().catch(() => ({}));
             if (!r.ok) throw new Error(d.error || 'Generation failed');
-            while (true) {
-              await new Promise(res => setTimeout(res, 2000));
-              const jr = await fetch('/api/studio/jobs/' + d.job.id); const jd = await jr.json();
-              if (jd.job.status === 'done') {
-                clearInterval(genEntry.timer);
+            const jobId = (d.job && d.job.id) || d.id;
+            if (!jobId) throw new Error('Server job id dey ni');
+            if (typeof d.credits === 'number') { state.creditsBalance = d.credits; renderProfilePopoverUI(); }
+            setPct((d.job && d.job.progress) || d.progress || 2, (d.job && d.job.stage) || d.stage || 'worker browser khulche');
+            const deadline = Date.now() + 12 * 60 * 1000;
+            while (Date.now() < deadline) {
+              await new Promise(res => setTimeout(res, 1500));
+              const jr = await fetch('/api/studio/jobs/' + jobId);
+              const jd = await jr.json().catch(() => ({}));
+              const job = jd.job || jd;
+              if (!jr.ok || !job || !job.status) continue; // transient poll fail e card muchbe na
+              setPct(job.progress, job.stage || job.status);
+              if (job.status === 'done') {
+                setPct(100, 'done');
                 state.activeGenerations = state.activeGenerations.filter((x) => x.id !== genEntry.id);
-                batchItems.forEach((b, idx) => { b.loading=false; b.progress=100; b.thumb=(jd.job.results||[])[idx]||(jd.job.results||[])[0]; b.url=b.thumb; });
-                if (!proj.thumb && batchItems[0]) proj.thumb = batchItems[0].thumb;
-                saveState(); renderWorkspace(); showToast('Generated — download/upscale ready');
+                batchItems.forEach((b, idx) => { b.loading=false; b.failed=false; b.progress=100; b.thumb=(job.results||[])[idx]||(job.results||[])[0]; b.url=b.thumb; });
+                if (!proj.thumb && batchItems[0] && !isVideo) proj.thumb = batchItems[0].thumb;
+                saveState();
+                await new Promise(res => setTimeout(res, 600)); // 100% dekha jabe, tarpor video
+                renderWorkspace(); showToast('Generated — download/upscale ready');
                 break;
               }
-              if (jd.job.status === 'failed') throw new Error(jd.job.error || 'Generation failed, credit refund hoyeche');
+              if (job.status === 'failed') {
+                const err = new Error(job.error || 'Generation failed');
+                err.refunded = !!job.refunded;
+                throw err;
+              }
             }
+            if (batchItems.some((b) => b.loading)) throw new Error('Generation timeout — abar try koro');
           } catch (e) {
-            clearInterval(genEntry.timer);
             state.activeGenerations = state.activeGenerations.filter((x) => x.id !== genEntry.id);
-            state.creditsBalance += cost;
-            if (proj) proj.media = proj.media.filter((m) => !genEntry.itemIds.includes(m.id));
-            renderProfilePopoverUI(); saveState(); renderWorkspace(); showToast(e.message);
+            // server refund kore thakle balance server thekei sync, local double-refund na
+            try {
+              const mr = await fetch('/api/me'); const md = await mr.json().catch(() => ({}));
+              if (typeof md.credits === 'number') state.creditsBalance = md.credits;
+              else if (e.refunded) state.creditsBalance += cost;
+            } catch (_) { if (e.refunded) state.creditsBalance += cost; }
+            batchItems.forEach((b) => { b.loading = false; b.failed = true; b.error = e.message; b.refunded = !!e.refunded; });
+            renderProfilePopoverUI(); saveState(); renderWorkspace();
+            showToast(e.message + (e.refunded ? ' · credit refund hoyeche' : ''));
           }
         })();
       }
@@ -2934,7 +2980,7 @@
   </script>
 <script>
 window.__sgRefs=[];
-setInterval(async()=>{try{const r=await fetch('/api/me');if(r.ok){const d=await r.json();const el=document.getElementById('credits-count-label');if(el&&d.user)el.textContent=d.user.credits;}}catch(e){}},4000);
+setInterval(async()=>{try{const r=await fetch('/api/me');if(r.ok){const d=await r.json();const el=document.getElementById('credits-count-label');if(el&&typeof d.credits==='number')el.textContent=d.credits;}}catch(e){}},4000);
 document.addEventListener('change',e=>{if(e.target&&e.target.type==='file'){[...e.target.files].slice(0,5).forEach(f=>{const rd=new FileReader();rd.onload=()=>window.__sgRefs.push(rd.result);rd.readAsDataURL(f);});}});
 </script>
 </body>
