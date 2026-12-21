@@ -19,6 +19,10 @@
 // isolation does not isolate data inside the shared account itself.
 
 const http = require("http");
+const https = require("https");
+const net = require("net");
+const tls = require("tls");
+const zlib = require("zlib");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
@@ -81,6 +85,271 @@ function logEvent(type, detail) {
   saveDb();
 }
 const uid = () => crypto.randomBytes(9).toString("base64url");
+
+// ---------- outbound proxy (exit IP) ----------
+// OUTBOUND_PROXY env ba admin UI theke set kora proxy diye sob upstream
+// traffic jabe: proxy-mode fetch, proxied WebSocket, ar Playwright browser
+// (stream/worker/keepalive). Format:
+//   http://user:pass@host:port | https://... | socks5://user:pass@host:port
+// Admin UI diye set korle db-te AES encrypted save hoy (password plaintext
+// db/UI/log kothao jay na); UI-te sudhu masked rup dekha jay.
+function parseOutboundProxy(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  let u;
+  try { u = new URL(s); } catch { throw new Error("Proxy URL thik nai — jemon: http://user:pass@host:port"); }
+  const protocol = u.protocol.replace(":", "").toLowerCase();
+  if (!["http", "https", "socks5", "socks5h"].includes(protocol)) {
+    throw new Error("Proxy protocol sudhu http / https / socks5 hobe");
+  }
+  if (!u.hostname) throw new Error("Proxy host nai");
+  const port = Number(u.port) || (protocol === "https" ? 443 : protocol.startsWith("socks") ? 1080 : 80);
+  return {
+    protocol, host: u.hostname, port,
+    username: u.username ? decodeURIComponent(u.username) : "",
+    password: u.password ? decodeURIComponent(u.password) : "",
+  };
+}
+function maskOutboundProxy(p) {
+  if (!p) return null;
+  const auth = p.username ? `${encodeURIComponent(p.username)}${p.password ? ":***" : ""}@` : "";
+  return `${p.protocol}://${auth}${p.host}:${p.port}`;
+}
+function outboundProxyConfig() {
+  // db (admin UI) age, tarpor OUTBOUND_PROXY env.
+  if (db.outboundProxyEnc) {
+    try {
+      const raw = decryptJSON(db.outboundProxyEnc).url;
+      const p = parseOutboundProxy(raw);
+      if (p) return { ...p, source: "admin" };
+    } catch { /* noshto hole env-te pore jao */ }
+  }
+  if (process.env.OUTBOUND_PROXY) {
+    try {
+      const p = parseOutboundProxy(process.env.OUTBOUND_PROXY);
+      if (p) return { ...p, source: "env" };
+    } catch (e) { console.error("OUTBOUND_PROXY env vul:", e.message); }
+  }
+  return null;
+}
+function publicOutboundProxy() {
+  const p = outboundProxyConfig();
+  if (!p) return { configured: false, source: null, masked: null };
+  return { configured: true, source: p.source, masked: maskOutboundProxy(p),
+    protocol: p.protocol, host: p.host, port: p.port, hasPassword: !!p.password };
+}
+function setOutboundProxy(raw) {
+  const s = String(raw || "").trim();
+  if (!s) {
+    db.outboundProxyEnc = null;
+    saveDb();
+    logEvent("outbound-proxy", "Outbound proxy clear kora hoyeche (env thakle setai cholbe)");
+    return publicOutboundProxy();
+  }
+  const p = parseOutboundProxy(s); // validate age, vul hole throw
+  db.outboundProxyEnc = encryptJSON({ url: s });
+  saveDb();
+  logEvent("outbound-proxy", `Outbound proxy set: ${maskOutboundProxy(p)}`);
+  return publicOutboundProxy();
+}
+function playwrightProxy() {
+  const p = outboundProxyConfig();
+  if (!p) return undefined;
+  const scheme = p.protocol === "socks5h" ? "socks5" : p.protocol;
+  return {
+    server: `${scheme}://${p.host}:${p.port}`,
+    ...(p.username ? { username: p.username } : {}),
+    ...(p.password ? { password: p.password } : {}),
+    bypass: "localhost,127.0.0.1",
+  };
+}
+const isLocalHost = (h) => ["localhost", "127.0.0.1", "::1"].includes(String(h).toLowerCase());
+
+// Proxy diye target host:port porjonto ekta plain TCP tunnel banao.
+function connectViaOutboundProxy(p, targetHost, targetPort) {
+  return new Promise((resolve, reject) => {
+    const fail = (msg) => reject(new Error(`Outbound proxy (${maskOutboundProxy(p)}) diye connect hoyni: ${msg}`));
+    const timer = setTimeout(() => { try { sock.destroy(); } catch {} fail("timeout"); }, 30000);
+    const done = (sock) => { clearTimeout(timer); resolve(sock); };
+    let sock;
+    const onErr = (e) => { clearTimeout(timer); fail(e.message); };
+    if (p.protocol === "socks5" || p.protocol === "socks5h") {
+      sock = net.connect(p.port, p.host);
+      sock.once("error", onErr);
+      sock.once("connect", () => {
+        const methods = p.username ? [0x00, 0x02] : [0x00];
+        sock.write(Buffer.from([0x05, methods.length, ...methods]));
+        let stage = 0;
+        let buf = Buffer.alloc(0);
+        const onData = (chunk) => {
+          buf = Buffer.concat([buf, chunk]);
+          try {
+            if (stage === 0) {
+              if (buf.length < 2) return;
+              if (buf[0] !== 0x05 || buf[1] === 0xff) throw new Error("SOCKS5 auth method reject");
+              const method = buf[1]; buf = buf.subarray(2);
+              if (method === 0x02) {
+                const un = Buffer.from(p.username), pw = Buffer.from(p.password);
+                sock.write(Buffer.concat([Buffer.from([0x01, un.length]), un, Buffer.from([pw.length]), pw]));
+                stage = 1;
+              } else { stage = 2; sendConnect(); }
+            }
+            if (stage === 1) {
+              if (buf.length < 2) return;
+              if (buf[1] !== 0x00) throw new Error("SOCKS5 username/password vul");
+              buf = buf.subarray(2); stage = 2; sendConnect();
+            }
+            if (stage === 3) {
+              if (buf.length < 5) return;
+              if (buf[1] !== 0x00) throw new Error(`SOCKS5 connect fail (code ${buf[1]})`);
+              const atyp = buf[3];
+              const need = atyp === 0x01 ? 10 : atyp === 0x04 ? 22 : 5 + buf[4] + 2;
+              if (buf.length < need) return;
+              sock.off("data", onData);
+              const rest = buf.subarray(need);
+              if (rest.length) sock.unshift(rest);
+              sock.off("error", onErr);
+              done(sock);
+            }
+          } catch (e) { clearTimeout(timer); try { sock.destroy(); } catch {} fail(e.message); }
+        };
+        const sendConnect = () => {
+          stage = 3;
+          const hostBuf = Buffer.from(targetHost);
+          const portBuf = Buffer.alloc(2); portBuf.writeUInt16BE(targetPort);
+          if (net.isIPv4(targetHost)) {
+            sock.write(Buffer.concat([Buffer.from([0x05, 0x01, 0x00, 0x01]), Buffer.from(targetHost.split(".").map(Number)), portBuf]));
+          } else {
+            sock.write(Buffer.concat([Buffer.from([0x05, 0x01, 0x00, 0x03, hostBuf.length]), hostBuf, portBuf]));
+          }
+        };
+        sock.on("data", onData);
+      });
+      return;
+    }
+    // http/https proxy: CONNECT tunnel (https proxy hole age proxy-r sathe TLS)
+    const startConnect = (s) => {
+      const auth = p.username
+        ? `Proxy-Authorization: Basic ${Buffer.from(`${p.username}:${p.password}`).toString("base64")}\r\n` : "";
+      s.write(`CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\nHost: ${targetHost}:${targetPort}\r\n${auth}Proxy-Connection: keep-alive\r\n\r\n`);
+      let buf = Buffer.alloc(0);
+      const onData = (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        const idx = buf.indexOf("\r\n\r\n");
+        if (idx < 0) { if (buf.length > 65536) { s.off("data", onData); fail("CONNECT response boro"); } return; }
+        s.off("data", onData);
+        const statusLine = buf.subarray(0, buf.indexOf("\r\n")).toString();
+        const code = Number((statusLine.match(/HTTP\/\d\.\d\s+(\d+)/) || [])[1]);
+        if (code !== 200) { try { s.destroy(); } catch {} clearTimeout(timer); fail(`CONNECT ${code || statusLine}`); return; }
+        const rest = buf.subarray(idx + 4);
+        if (rest.length) s.unshift(rest);
+        s.off("error", onErr);
+        done(s);
+      };
+      s.on("data", onData);
+    };
+    if (p.protocol === "https") {
+      sock = tls.connect({ host: p.host, port: p.port, servername: p.host });
+      sock.once("error", onErr);
+      sock.once("secureConnect", () => startConnect(sock));
+    } else {
+      sock = net.connect(p.port, p.host);
+      sock.once("error", onErr);
+      sock.once("connect", () => startConnect(sock));
+    }
+  });
+}
+
+// fetch()-er moto, kintu outbound proxy thakle tunnel diye jay.
+// Proxy na thakle / localhost hole normal fetch.
+async function outboundFetch(url, opts = {}) {
+  const p = outboundProxyConfig();
+  const u = new URL(url);
+  if (!p || isLocalHost(u.hostname)) return fetch(url, opts);
+  const targetPort = Number(u.port) || (u.protocol === "https:" ? 443 : 80);
+  let sock = await connectViaOutboundProxy(p, u.hostname, targetPort);
+  if (u.protocol === "https:") {
+    sock = await new Promise((resolve, reject) => {
+      const ts = tls.connect({ socket: sock, servername: u.hostname }, () => resolve(ts));
+      ts.once("error", reject);
+    });
+  }
+  const method = (opts.method || "GET").toUpperCase();
+  const body = opts.body ? (Buffer.isBuffer(opts.body) ? opts.body : Buffer.from(String(opts.body))) : null;
+  const lines = [`${method} ${u.pathname}${u.search} HTTP/1.1`, `Host: ${u.host}`];
+  for (const [k, v] of Object.entries(opts.headers || {})) {
+    if (["host", "connection", "content-length", "accept-encoding"].includes(k.toLowerCase())) continue;
+    lines.push(`${k}: ${v}`);
+  }
+  lines.push("Accept-Encoding: gzip, deflate, br");
+  if (body) lines.push(`Content-Length: ${body.length}`);
+  lines.push("Connection: close", "", "");
+  const raw = await new Promise((resolve, reject) => {
+    const chunks = [];
+    const timer = setTimeout(() => { try { sock.destroy(); } catch {} reject(new Error("Outbound proxy upstream timeout")); }, 120000);
+    sock.on("data", (c) => chunks.push(c));
+    sock.once("end", () => { clearTimeout(timer); resolve(Buffer.concat(chunks)); });
+    sock.once("error", (e) => { clearTimeout(timer); reject(e); });
+    sock.write(lines.join("\r\n"));
+    if (body) sock.write(body);
+  });
+  const headEnd = raw.indexOf("\r\n\r\n");
+  if (headEnd < 0) throw new Error("Outbound proxy upstream response bujha jayni");
+  const headLines = raw.subarray(0, headEnd).toString("latin1").split("\r\n");
+  const status = Number((headLines[0].match(/HTTP\/\d\.\d\s+(\d+)/) || [])[1]) || 502;
+  const headers = new Headers();
+  const setCookies = [];
+  let chunked = false, encoding = "";
+  for (const line of headLines.slice(1)) {
+    const i = line.indexOf(":");
+    if (i < 0) continue;
+    const k = line.slice(0, i).trim().toLowerCase(), v = line.slice(i + 1).trim();
+    if (k === "set-cookie") { setCookies.push(v); continue; }
+    if (k === "transfer-encoding" && /chunked/i.test(v)) chunked = true;
+    if (k === "content-encoding") encoding = v.toLowerCase();
+    if (["connection", "transfer-encoding", "content-length", "content-encoding", "keep-alive"].includes(k)) continue;
+    try { headers.append(k, v); } catch {}
+  }
+  for (const sc of setCookies) { try { headers.append("set-cookie", sc); } catch {} }
+  let data = raw.subarray(headEnd + 4);
+  if (chunked) {
+    const parts = [];
+    let off = 0;
+    while (off < data.length) {
+      const eol = data.indexOf("\r\n", off);
+      if (eol < 0) break;
+      const size = parseInt(data.subarray(off, eol).toString().split(";")[0], 16);
+      if (!size) break;
+      parts.push(data.subarray(eol + 2, eol + 2 + size));
+      off = eol + 2 + size + 2;
+    }
+    data = Buffer.concat(parts);
+  }
+  try {
+    if (encoding.includes("gzip")) data = zlib.gunzipSync(data);
+    else if (encoding.includes("deflate")) data = zlib.inflateSync(data);
+    else if (encoding.includes("br")) data = zlib.brotliDecompressSync(data);
+  } catch { /* decompress na hole raw-i thak */ }
+  const noBody = method === "HEAD" || status === 204 || status === 304 || (status >= 100 && status < 200);
+  return new Response(noBody ? null : data, { status, headers });
+}
+
+// Proxied WebSocket upstream-er jonno agent (ws library agent option).
+function outboundWsAgent(target) {
+  const p = outboundProxyConfig();
+  if (!p || isLocalHost(target.hostname)) return undefined;
+  const isTls = target.protocol === "wss:" || target.protocol === "https:";
+  const port = Number(target.port) || (isTls ? 443 : 80);
+  const agent = new (isTls ? https.Agent : http.Agent)({ keepAlive: false });
+  agent.createConnection = (options, callback) => {
+    connectViaOutboundProxy(p, target.hostname, port).then((sock) => {
+      if (!isTls) return callback(null, sock);
+      const ts = tls.connect({ socket: sock, servername: target.hostname }, () => callback(null, ts));
+      ts.once("error", (e) => callback(e));
+    }).catch((e) => callback(e));
+  };
+  return agent;
+}
 
 // Seed admin from env (optional) and the built-in demo app.
 function hashPassword(pw) {
@@ -317,10 +586,21 @@ function findChromium() {
   }
   return undefined;
 }
+let browserProxyKey = null;
 async function getBrowser() {
+  const proxy = playwrightProxy();
+  const key = proxy ? JSON.stringify(proxy) : "";
+  // Proxy bodle gele browser relaunch (live session thakle context-level
+  // proxy diye notun session gula emnitei notun IP pabe).
+  if (browser && browser.isConnected() && key !== browserProxyKey && liveSessions.size === 0) {
+    try { await browser.close(); } catch {}
+    browser = null;
+  }
   if (!browser || !browser.isConnected()) {
+    browserProxyKey = key;
     browser = await chromium.launch({
       executablePath: findChromium(),
+      ...(proxy ? { proxy } : {}),
       ignoreDefaultArgs: ["--enable-automation"],
       args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled",
         "--no-first-run", "--no-default-browser-check", "--lang=en-US", "--window-size=1920,1080",
@@ -344,7 +624,9 @@ function chromeProfile(br) {
 }
 async function makeContext(br, opts = {}) {
   const prof = chromeProfile(br);
+  const proxy = playwrightProxy();
   const context = await br.newContext({
+    ...(proxy ? { proxy } : {}),
     viewport: { width: 1280, height: 800 },
     screen: { width: 1920, height: 1080 },
     deviceScaleFactor: 1,
@@ -1086,7 +1368,7 @@ async function handleProxy(req, res, url) {
         headers["x-goog-authuser"] = "0";
       }
     }
-    const up = await fetch(tgt, { method: req.method, headers, body, redirect: "manual" });
+    const up = await outboundFetch(tgt, { method: req.method, headers, body, redirect: "manual" });
     for (const sc of up.headers.getSetCookie ? up.headers.getSetCookie() : []) {
       jarStoreSetCookie(jar, sc, tgt);
     }
@@ -1473,6 +1755,7 @@ const server = http.createServer(async (req, res) => {
     if (ENABLE_DEMO && p.startsWith("/demo")) return handleDemo(req, res, url);
 
     if (p === "/api/health") return sendJson(res, 200, { ok: true, liveSessions: liveSessions.size, maxSessions: MAX_SESSIONS,
+        outboundProxy: (() => { const pr = publicOutboundProxy(); return { configured: pr.configured, protocol: pr.protocol || null }; })(),
         flowServers: ensureFlowServers().map((a) => ({ slot: a.serverSlot, connected: !!a.sessionEnc, status: a.sessionEnc ? "online" : "offline" })) });
 
     if (p === "/api/my-project" && req.method === "POST") {
@@ -1813,6 +2096,26 @@ if (p.startsWith("/api/service/jobs")) {
         const b = await readBody(req), cs = creditSettings();
         for (const k of ["video_5", "video_10", "video_15", "image_cost"]) if (b[k] !== undefined) cs[k] = Number(b[k]);
         saveDb(); return sendJson(res, 200, { ok: true, settings: cs });
+      }
+      if (p === "/api/admin/outbound-proxy" && req.method === "GET") {
+        if (!isAdmin) return sendJson(res, 403, { error: "Admin only" });
+        return sendJson(res, 200, { proxy: publicOutboundProxy() });
+      }
+      if (p === "/api/admin/outbound-proxy" && req.method === "PUT") {
+        if (!isAdmin) return sendJson(res, 403, { error: "Admin only" });
+        const b = await readBody(req);
+        try {
+          const proxy = setOutboundProxy(b.url || "");
+          return sendJson(res, 200, { ok: true, proxy });
+        } catch (e) { return sendJson(res, 400, { error: e.message }); }
+      }
+      if (p === "/api/admin/outbound-proxy/test" && req.method === "POST") {
+        if (!isAdmin) return sendJson(res, 403, { error: "Admin only" });
+        try {
+          const r = await outboundFetch("https://api.ipify.org?format=json", { headers: { accept: "application/json" } });
+          const j = await r.json().catch(() => ({}));
+          return sendJson(res, 200, { ok: true, ip: j.ip || null, proxy: publicOutboundProxy() });
+        } catch (e) { return sendJson(res, 502, { error: e.message, proxy: publicOutboundProxy() }); }
       }
       if (p === "/api/admin/credit-logs" && req.method === "GET") {
         if (!isAdmin) return sendJson(res, 403, { error: "Admin only" });
@@ -2168,7 +2471,9 @@ server.on("upgrade", (req, socket, head) => {
   const { WebSocket: WsClient } = require("ws");
   const protocols = (req.headers["sec-websocket-protocol"] || "").split(",").map((s) => s.trim()).filter(Boolean);
   const wsCookie = jarCookieHeader(jar, new URL(rest, targetOrigin));
+  const wsAgent = outboundWsAgent(target);
   const upstream = new WsClient(target.toString(), protocols.length ? protocols : undefined, {
+    ...(wsAgent ? { agent: wsAgent } : {}),
     headers: {
       ...(wsCookie ? { cookie: wsCookie } : {}),
       origin: isFlowApp(app) ? "https://flow.google.com" : appUrl.origin,
@@ -2197,4 +2502,5 @@ if (require.main === module) {
     if (!db.admin) console.log("First run: open the site and create the admin account.");
   });
 }
-module.exports = { jarCookieHeader, jarStoreSetCookie, sapisidAuthHeader, hostAllowed, FLOW_DOMAINS };
+module.exports = { jarCookieHeader, jarStoreSetCookie, sapisidAuthHeader, hostAllowed, FLOW_DOMAINS,
+  parseOutboundProxy, maskOutboundProxy, publicOutboundProxy, outboundFetch };
