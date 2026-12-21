@@ -1868,13 +1868,14 @@ async function runStudioJob(job) {
 
 
 
-async function executeReelovio(job, app) {
+async function executeFlowWorker(job, app) { // Flow/Reelovio UI worker: saved session browser
   const br = await getBrowser();
   const context = await makeContext(br, { viewport: { width: 1440, height: 950 }, storageState: decryptJSON(app.sessionEnc) });
   try {
     const page = await context.newPage();
     await page.goto(app.url || "https://flow.reelovio.com/", { waitUntil: "domcontentloaded", timeout: 90000 });
     await page.waitForTimeout(6000);
+    if (/\/unavailable/.test(page.url())) throw new Error("Flow access nai ei account/IP te (/unavailable) — session thik thakleo Google access dicche na");
     // New project (own project per job)
     for (const t of [/new project/i, /create project/i, /\+.*project/i]) {
       const b = page.getByText(t).first();
@@ -1901,6 +1902,9 @@ async function executeReelovio(job, app) {
       if (await el.isVisible().catch(() => false)) await el.click().catch(() => {});
       await page.waitForTimeout(700);
     };
+    await clickText(job.mode === "video" ? /^video$/i : /^image$/i);
+    if (job.submode) await clickText(new RegExp("^" + job.submode + "$", "i"));
+    await clickText(/lower priority/i); // shudhu Lower Priority model
     if (job.aspect) await clickText(new RegExp(job.aspect.replace(":", "\\s*:\\s*")));
     if (job.resolution) await clickText(new RegExp("^" + String(job.resolution).replace("p", "\\s*p") + "$", "i"));
     if (job.mode === "video") {
@@ -1936,7 +1940,7 @@ async function executeReelovio(job, app) {
         : fresh.filter((u) => !/\.mp4/i.test(u));
       if (wanted.length >= Math.min(job.count, 1)) { job.results = wanted.slice(0, job.count); return; }
     }
-    throw new Error("Reelovio worker timeout — media asheni, credit refund hobe");
+    throw new Error("Flow worker timeout — media asheni, credit refund hobe");
   } finally { await context.close().catch(() => {}); }
 }
 
@@ -1960,8 +1964,12 @@ async function getWorkerPage(job, app) {
 }
 async function executeOnServer(job, server) {
   // Muse worker: our logged-in Muse account makes the media and sends it back.
+  // Routing: age Google Flow session (Server 1/2/3), tarpor Reelovio, tarpor Muse.
+  const flowApp = db.apps.filter((a) => a.sessionEnc && (a.kind === "flow" || /flow\.google\.com/i.test(a.url || "")))
+    .sort((a, b) => (a.serverSlot || 99) - (b.serverSlot || 99))[0];
+  if (flowApp) return executeFlowWorker(job, flowApp);
   const reelovio = db.apps.find((a) => /reelovio/i.test(a.name) && a.sessionEnc);
-  if (reelovio) return executeReelovio(job, reelovio);
+  if (reelovio) return executeFlowWorker(job, reelovio);
   const app = db.apps.find((a) => /muse/i.test(a.name) && a.sessionEnc) ||
               db.apps.find((a) => a.sessionEnc);
   if (!app) throw new Error("Worker account connect kora nai — admin age Muse login kore session save korbe");
@@ -2302,7 +2310,7 @@ if (p.startsWith("/api/service/jobs")) {
         const job = { id: "job-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
           username: auth.username, prompt, mode, count,
           model: "Lower Priority", aspect: b.aspect || "",
-          duration: b.duration || null, resolution: b.resolution || null, cost,
+          duration: b.duration || null, resolution: b.resolution || null, submode: b.submode || null, cost,
           refs: Array.isArray(b.refs) ? b.refs.filter((r) => typeof r === "string" && r.startsWith("data:image")).slice(0, 5) : [],
           status: "queued", results: [], createdAt: new Date().toISOString() };
         studioJobs.set(job.id, job); genRecord(job, "pending"); saveDb();
