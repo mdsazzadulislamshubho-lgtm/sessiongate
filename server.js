@@ -138,17 +138,34 @@ function publicOutboundProxy() {
   return { configured: true, source: p.source, masked: maskOutboundProxy(p),
     protocol: p.protocol, host: p.host, port: p.port, hasPassword: !!p.password };
 }
+function invalidateProxyContexts() {
+  // Proxy bodle gele purono context/jar purono exit IP dhore rakhe:
+  // live stream, persistent worker, proxy jar sob fele dao jate porer
+  // request/session notun IP diyei jay (majhkhane IP bodle gele Google
+  // session flag kore). liveSessions/workerPool/proxyJars pore declare
+  // holeo ei function sudhu runtime-e (API call-e) chole.
+  try { proxyJars.clear(); } catch {}
+  try { for (const id of [...liveSessions.keys()]) closeBrowserSession(id).catch(() => {}); } catch {}
+  try {
+    for (const [k, w] of [...workerPool.entries()]) {
+      workerPool.delete(k);
+      try { w.context.close().catch(() => {}); } catch {}
+    }
+  } catch {}
+}
 function setOutboundProxy(raw) {
   const s = String(raw || "").trim();
   if (!s) {
     db.outboundProxyEnc = null;
     saveDb();
+    invalidateProxyContexts();
     logEvent("outbound-proxy", "Outbound proxy clear kora hoyeche (env thakle setai cholbe)");
     return publicOutboundProxy();
   }
   const p = parseOutboundProxy(s); // validate age, vul hole throw
   db.outboundProxyEnc = encryptJSON({ url: s });
   saveDb();
+  invalidateProxyContexts();
   logEvent("outbound-proxy", `Outbound proxy set: ${maskOutboundProxy(p)}`);
   return publicOutboundProxy();
 }
@@ -1103,8 +1120,8 @@ function clean(){
  });
  document.querySelectorAll('[aria-label]').forEach(function(el){var al=el.getAttribute("aria-label")||"";if(/credit|upgrade|billing|settings/i.test(al))el.style.display="none";});
  var mine=window.__sgMine||[];
- document.querySelectorAll('a[href*="/project/"]').forEach(function(a){var m=a.href.match(/project\/([A-Za-z0-9_-]+)/);if(m&&mine.indexOf(m[1])<0)a.style.display="none";});
- var cur=location.pathname.match(/project\/([A-Za-z0-9_-]+)/);
+ document.querySelectorAll('a[href*="/project/"]').forEach(function(a){var m=a.href.match(/project\\/([A-Za-z0-9_-]+)/);if(m&&mine.indexOf(m[1])<0)a.style.display="none";});
+ var cur=location.pathname.match(/project\\/([A-Za-z0-9_-]+)/);
  if(cur&&mine.indexOf(cur[1])<0){mine.push(cur[1]);window.__sgMine=mine;fetch(location.origin+"/api/my-project",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({project:cur[1],appId:"${app.id}"})}).catch(function(){});}
 }
 new MutationObserver(clean).observe(document.documentElement,{childList:true,subtree:true});
@@ -1124,9 +1141,9 @@ seed.forEach(function(i){try{localStorage.setItem(i.name,i.value)}catch(e){}});}
 var OURL=window.URL;
 var RKEYS=["continue","redirect_uri","redirect","next","returnUrl","return_url","returnTo","return_to","callback","callbackUrl","callback_url"];
 function badRedir(v){if(!v)return false;v=String(v);
-for(var i=0;i<2;i++){if(/\/proxy\//i.test(v)||/(^|[/:@.])(localhost|127\.0\.0\.1)([:/]|$)/i.test(v))return true;
+for(var i=0;i<2;i++){if(/\\/proxy\\//i.test(v)||/(^|[/:@.])(localhost|127\.0\.0\.1)([:/]|$)/i.test(v))return true;
 try{var d=decodeURIComponent(v);if(d===v)break;v=d;}catch(e){break;}}
-return /\/proxy\//i.test(v)||/(^|[/:@.])(localhost|127\.0\.0\.1)([:/]|$)/i.test(v);}
+return /\\/proxy\\//i.test(v)||/(^|[/:@.])(localhost|127\.0\.0\.1)([:/]|$)/i.test(v);}
 function isRKey(k){return RKEYS.some(function(r){return r.toLowerCase()===String(k).toLowerCase();});}
 function cleanParams(x){try{var keys=[];x.searchParams.forEach(function(v,k){if(keys.indexOf(k)<0)keys.push(k);});
 keys.forEach(function(k){if(isRKey(k)&&x.searchParams.getAll(k).some(badRedir))x.searchParams.set(k,APPURL);});
@@ -1144,7 +1161,7 @@ if(x.protocol!=="http:"&&x.protocol!=="https:")return u;
 cleanParams(x);
 if(x.host===location.host&&x.pathname.startsWith("/proxy/"))return x.pathname+x.search+x.hash;
 if(x.host!==location.host){return "/proxy/"+APPID+"/@"+x.host+x.pathname+x.search+x.hash;}
-if(!/^\/(api|admin|studio|flow)(\/|$)/.test(x.pathname)){return PREFIX+x.pathname+x.search+x.hash;}
+if(!/^\\/(api|admin|studio|flow)(\\/|$)/.test(x.pathname)){return PREFIX+x.pathname+x.search+x.hash;}
 return u;}catch(e){return u}}
 // Dynamic construction escape: Flow JS may do
 //   var u=new URL("https://accounts.google.com/ServiceLogin");
@@ -1166,20 +1183,44 @@ URLSearchParams.prototype[m]=function(k,v){if(isRKey(k)&&badRedir(v))v=APPURL;re
 // setAttribute bypasses the href/action property setters wrapped below.
 try{var _sa=Element.prototype.setAttribute;Element.prototype.setAttribute=function(n,v){
 try{var ln=String(n).toLowerCase();
-if((ln==="href"&&this.tagName==="A")||(ln==="action"&&this.tagName==="FORM")){
-var x=new OURL(v,location.href);
-if(x.hostname==="accounts.google.com"||hasBadParam(x))v=rw(String(v));}}catch(e){}
+if(["href","action","src","poster","data","background","cite","formaction","ping","longdesc"].indexOf(ln)>=0){
+v=rw(String(v));}
+else if(ln==="srcset"){v=String(v).split(",").map(function(part){var t=part.trim().split(/\s+/);if(t[0])t[0]=rw(t[0]);return t.join(" ");}).join(", ");}
+}catch(e){}
 return _sa.call(this,n,v);};}catch(e){}
+// Property assignment bypass: img.src=..., script.src=..., iframe.src=...,
+// video.poster=... direct user IP diye jeto. Sob URL property rw diye nao.
+try{[["HTMLImageElement","src"],["HTMLScriptElement","src"],["HTMLLinkElement","href"],
+["HTMLIFrameElement","src"],["HTMLMediaElement","src"],["HTMLSourceElement","src"],
+["HTMLTrackElement","src"],["HTMLEmbedElement","src"],["HTMLObjectElement","data"],
+["HTMLVideoElement","poster"],["HTMLInputElement","src"],["HTMLAnchorElement","href"],
+["HTMLAreaElement","href"],["HTMLFormElement","action"],["HTMLBaseElement","href"]]
+.forEach(function(pair){try{var C=window[pair[0]];if(!C)return;
+var d=Object.getOwnPropertyDescriptor(C.prototype,pair[1]);
+if(d&&d.set&&d.configurable){Object.defineProperty(C.prototype,pair[1],{configurable:true,enumerable:d.enumerable,
+get:d.get,set:function(v){return d.set.call(this,rw(String(v)));}});}}catch(e){}});}catch(e){}
+// EventSource / Worker script URL-o proxy diye; ServiceWorker block
+// (SW-r vitore fetch page hook diye jay na, direct IP leak hoto).
+try{if(window.EventSource){var OES=window.EventSource;
+window.EventSource=function(u,o){return new OES(rw(String(u)),o);};
+window.EventSource.prototype=OES.prototype;}}catch(e){}
+try{if(window.Worker){var OWk=window.Worker;
+window.Worker=function(u,o){return new OWk(rw(String(u)),o);};
+window.Worker.prototype=OWk.prototype;}}catch(e){}
+try{if(navigator.serviceWorker&&navigator.serviceWorker.register){
+navigator.serviceWorker.register=function(){return Promise.reject(new Error("ServiceWorker proxy mode-e off"));};
+if(navigator.serviceWorker.getRegistrations)navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){try{r.unregister();}catch(e){}});}).catch(function(){});}}catch(e){}
 var of=window.fetch;window.fetch=function(i,o){try{if(typeof i==="string"||i instanceof URL)i=rw(String(i));else if(i&&i.url){var nu=rw(i.url);if(nu!==i.url){try{i=new Request(nu,i);}catch(e){i=nu;}}}}catch(e){}return of.call(this,i,o)};
 var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=rw(u);return xo.apply(this,arguments)};
 if(navigator.sendBeacon){var ob=navigator.sendBeacon.bind(navigator);navigator.sendBeacon=function(u,d){return ob(rw(u),d)};}
 var OW=window.WebSocket;window.WebSocket=function(u,p){try{var x=new OURL(u,location.href);
-if(x.host!==location.host||x.pathname.startsWith("/proxy/")===false){var proto=location.protocol==="https:"?"wss:":"ws:";
-u=proto+"//"+location.host+PREFIX+x.pathname+x.search;}}catch(e){}
+if(!(x.host===location.host&&x.pathname.startsWith("/proxy/"))){var proto=location.protocol==="https:"?"wss:":"ws:";
+var path=x.host===location.host?PREFIX+x.pathname:"/proxy/"+APPID+"/@"+x.host+x.pathname;
+u=proto+"//"+location.host+path+x.search;}}catch(e){}
 return p?new OW(u,p):new OW(u)};window.WebSocket.prototype=OW.prototype;
 ["pushState","replaceState"].forEach(function(k){var orig=history[k];history[k]=function(s,t,u){if(u)u=rw(String(u));return orig.call(this,s,t,u)}});
 var _open=window.open;window.open=function(u){try{if(u){var x=new OURL(u,location.href);
-if(x.hostname==="accounts.google.com"||hasBadParam(x))u=rw(String(u));}}catch(err){}
+if(x.protocol==="http:"||x.protocol==="https:")u=rw(String(u));}}catch(err){}
 return _open.apply(window,arguments.length?[u].concat([].slice.call(arguments,1)):arguments)};
 document.addEventListener("click",function(e){var t=e.target.closest&&e.target.closest("button,a");if(t&&/create with google flow|sign in with google/i.test(t.textContent||"")){e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();location.href="/proxy/"+APPID+"/@accounts.google.com/ServiceLogin?continue="+encodeURIComponent(APPURL);return;}},true);
 function fixForm(f,sub){try{var a=(sub&&sub.formAction)||f.getAttribute("action")||f.action;if(a){var r=rw(a);if(sub&&sub.formAction)sub.formAction=r;else f.action=r;}
@@ -1189,14 +1230,22 @@ var _fs=HTMLFormElement.prototype.submit;HTMLFormElement.prototype.submit=functi
 if(HTMLFormElement.prototype.requestSubmit){var _fr=HTMLFormElement.prototype.requestSubmit;HTMLFormElement.prototype.requestSubmit=function(sub){fixForm(this,sub);return _fr.call(this,sub)};}
 function fixAnchor(a){try{var h=a.getAttribute("href");if(!h||h.startsWith("#")||h.startsWith("javascript:")||h.startsWith("mailto:")||h.startsWith("tel:"))return;
 var x=new OURL(h,location.href);
-if(x.hostname==="accounts.google.com"||hasBadParam(x)||(x.host===location.host&&!x.pathname.startsWith("/proxy/")&&!/^\/(api|admin|studio|flow)(\/|$)/.test(x.pathname))){
+if(x.protocol==="http:"||x.protocol==="https:"){
 var r=rw(h);if(r!==h)a.setAttribute("href",r);}}catch(err){}}
 document.addEventListener("click",function(e){var a=e.target.closest&&e.target.closest("a[href]");if(a)fixAnchor(a);},true);
 // Proactively clean anchor/form URLs already in the DOM, so a later
 // location.href = a.href (or a default click) never carries a
 // localhost/proxy continue to Google.
 function scanDom(){try{document.querySelectorAll("a[href]").forEach(fixAnchor);
-document.querySelectorAll("form[action]").forEach(function(f){fixForm(f);});}catch(e){}}
+document.querySelectorAll("form[action]").forEach(function(f){fixForm(f);});
+document.querySelectorAll("base[href]").forEach(function(b){b.removeAttribute("href");});
+document.querySelectorAll("img[src],script[src],link[href],iframe[src],video[src],audio[src],source[src],track[src],embed[src],input[src]").forEach(function(el){
+var at=el.hasAttribute("src")?"src":"href";var v=el.getAttribute(at);
+if(v){var r=rw(v);if(r!==v)el.setAttribute(at,r);}});
+document.querySelectorAll("[srcset]").forEach(function(el){var v=el.getAttribute("srcset");
+if(v){var r=v.split(",").map(function(part){var t=part.trim().split(/\s+/);if(t[0])t[0]=rw(t[0]);return t.join(" ");}).join(", ");
+if(r!==v)el.setAttribute("srcset",r);}});
+}catch(e){}}
 try{new MutationObserver(scanDom).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["href","action"]});}catch(e){}
 window.addEventListener("load",scanDom);setInterval(scanDom,2000);
 // Intercept JS setting a.href / form.action directly.
@@ -1214,12 +1263,12 @@ get:fad.get,set:function(v){return fad.set.call(this,rw(String(v)));}});}}catch(
 // navigations are additionally sanitized server-side before upstream.
 try{["assign","replace"].forEach(function(m){var orig=Location.prototype[m];
 if(orig){Location.prototype[m]=function(u){try{var x=new OURL(u,location.href);
-if(x.hostname==="accounts.google.com"||hasBadParam(x))u=rw(String(u));}catch(e){}
+if(x.protocol==="http:"||x.protocol==="https:")u=rw(String(u));}catch(e){}
 return orig.call(this,u);};}});}catch(e){}
 try{if(window.navigation&&navigation.addEventListener){var navBusy=false;
 navigation.addEventListener("navigate",function(e){try{if(navBusy)return;
 var dest=new OURL(e.destination.url);
-if(dest.hostname==="accounts.google.com"||hasBadParam(dest)){
+if((dest.protocol==="http:"||dest.protocol==="https:")&&!(dest.host===location.host&&dest.pathname.startsWith("/proxy/"))){
 var target=rw(dest.href);
 if(target!==dest.href&&e.cancelable){e.preventDefault();navBusy=true;
 setTimeout(function(){navBusy=false;location.href=target;},0);}}}catch(err){}});}}catch(e){}
@@ -1421,13 +1470,17 @@ async function handleProxy(req, res, url) {
   if (isText) {
     let text = await upstream.text();
     if (ctype.includes("text/html")) {
-      text = text.replace(/(href|src|action)=("|')(\/[^"']*)\2/g, (all, attr, q, val) => `${attr}=${q}${rewriteProxyUrl(val, app, targetHost)}${q}`);
-      text = text.replace(/(href|src|action)=("|')(https?:\/\/[^"']+)\2/g, (all, attr, q, val) => `${attr}=${q}${rewriteProxyUrl(val, app, targetHost)}${q}`);
+      text = text.replace(/<base\b[^>]*>/gi, "");
+      text = text.replace(/(href|src|action|poster|data-src|background|cite|formaction|ping|longdesc)=("|')((?:https?:)?\/\/[^"']+|\/[^"']*)\2/g, (all, attr, q, val) => `${attr}=${q}${rewriteProxyUrl(val.startsWith("//") ? "https:" + val : val, app, targetHost)}${q}`);
+      text = text.replace(/srcset=("|')([^"']+)\1/g, (all, q, val) => `srcset=${q}${val.split(",").map((part) => { const t = part.trim().split(/\s+/); if (t[0]) t[0] = rewriteProxyUrl(t[0].startsWith("//") ? "https:" + t[0] : t[0], app, targetHost); return t.join(" "); }).join(", ")}${q}`);
+      text = text.replace(/(<meta[^>]+content=["'][^"']*?url=)([^"';]+)/gi, (all, pre, val) => pre + rewriteProxyUrl(val.trim(), app, targetHost));
+      text = text.replace(/url\(\s*(["']?)((?:https?:)?\/\/[^)"']+|\/[^)"']+)\1\s*\)/g, (all, q, val) => `url(${q}${rewriteProxyUrl(val.startsWith("//") ? "https:" + val : val, app, targetHost)}${q})`);
       text = rewriteGoogleSignInLiterals(text, app);
       const script = proxyInjectScript(app, jar, targetHost, auth.role === 'admin', auth.username);
       text = /<head[^>]*>/i.test(text) ? text.replace(/<head[^>]*>/i, (m0)=>m0+script) : script + text;
     } else if (ctype.includes("text/css")) {
-      text = text.replace(/url\((\/[^)]+)\)/g, (all, val) => `url(${rewriteProxyUrl(val.replace(/["']/g, ""), app, targetHost)})`);
+      text = text.replace(/url\(\s*(["']?)((?:https?:)?\/\/[^)"']+|\/[^)"']+)\1\s*\)/g, (all, q, val) => `url(${q}${rewriteProxyUrl(val.startsWith("//") ? "https:" + val : val, app, targetHost)}${q})`);
+      text = text.replace(/@import\s+(["'])((?:https?:)?\/\/[^"']+|\/[^"']+)\1/g, (all, q, val) => `@import ${q}${rewriteProxyUrl(val.startsWith("//") ? "https:" + val : val, app, targetHost)}${q}`);
     } else if (/javascript|application\/json/.test(ctype)) {
       text = rewriteGoogleSignInLiterals(text, app);
     }
@@ -1654,12 +1707,18 @@ const workerPool = new Map(); // ek user = ek worker, browser khola thake
 async function getWorkerPage(job, app) {
   const key = job.username || "default";
   let w = workerPool.get(key);
+  const proxyKey = JSON.stringify(playwrightProxy() || null);
+  if (w && w.proxyKey !== proxyKey) { // exit IP bodleche: purono context cholbe na
+    workerPool.delete(key);
+    await w.context.close().catch(() => {});
+    w = null;
+  }
   if (w && !w.page.isClosed()) return w.page;
   const br = await getBrowser();
   const context = await makeContext(br, { viewport: { width: 1280, height: 900 }, storageState: decryptJSON(app.sessionEnc) });
   const page = await context.newPage();
   await page.goto(app.url || "https://muse.ai/", { waitUntil: "domcontentloaded", timeout: 60000 });
-  workerPool.set(key, { context, page });
+  workerPool.set(key, { context, page, proxyKey });
   return page;
 }
 async function executeOnServer(job, server) {
@@ -1968,15 +2027,26 @@ if (p.startsWith("/api/service/jobs")) {
         if (!/^https?:\/\//.test(src)) return sendJson(res, 400, { error: "url dao" });
         const { spawn } = require("child_process");
         const isVideo = /\.mp4|video/i.test(src);
+        // ffmpeg direct URL fetch korle outbound proxy bypass hoto (Railway
+        // IP leak). Age outboundFetch diye namiye local file theke chalao.
+        let tmpFile;
+        try {
+          const dl = await outboundFetch(src, { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" } });
+          if (!dl.ok) return sendJson(res, 502, { error: "Source download hoyni (" + dl.status + ")" });
+          tmpFile = path.join(os.tmpdir(), "sg-upscale-" + uid() + (isVideo ? ".mp4" : ".img"));
+          fs.writeFileSync(tmpFile, Buffer.from(await dl.arrayBuffer()));
+        } catch (e) { return sendJson(res, 502, { error: "Source download hoyni: " + e.message }); }
         const vf = `scale=iw*${scale}:ih*${scale}:flags=lanczos,unsharp=5:5:0.6`;
         const args = isVideo
-          ? ["-i", src, "-vf", vf, "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-c:a", "copy", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"]
-          : ["-i", src, "-vf", vf, "-f", "image2pipe", "-vcodec", "png", "pipe:1"];
+          ? ["-i", tmpFile, "-vf", vf, "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-c:a", "copy", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"]
+          : ["-i", tmpFile, "-vf", vf, "-f", "image2pipe", "-vcodec", "png", "pipe:1"];
         res.writeHead(200, { "content-type": isVideo ? "video/mp4" : "image/png",
           "content-disposition": `attachment; filename="upscaled-${scale}x.${isVideo ? "mp4" : "png"}"` });
         const ff = spawn("ffmpeg", args);
         ff.stdout.pipe(res); ff.stderr.on("data", () => {});
-        ff.on("error", () => { try { res.end(); } catch {} });
+        const cleanup = () => { try { fs.unlinkSync(tmpFile); } catch {} };
+        ff.on("error", () => { cleanup(); try { res.end(); } catch {} });
+        ff.on("close", cleanup);
         return;
       }
       if (p === "/api/studio/jobs" && req.method === "POST") {
