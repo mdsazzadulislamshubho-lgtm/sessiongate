@@ -632,10 +632,23 @@ function redirectParamIsProxyOrLocal(value) {
 function sanitizeRedirectParams(u, app) {
   const appUrl = new URL(app.url);
   const safe = appUrl.origin + "/";
-  for (const key of REDIRECT_PARAM_KEYS) {
-    const values = u.searchParams.getAll(key);
-    if (!values.length) continue;
-    if (values.some(redirectParamIsProxyOrLocal)) u.searchParams.set(key, safe);
+  // Case-insensitive keys, any host: continue=https://<railway>/proxy/<id>/
+  // must be caught just like localhost (Google 400s on foreign continue).
+  for (const key of [...new Set([...u.searchParams.keys()])]) {
+    if (!REDIRECT_PARAM_KEYS.some((k) => k.toLowerCase() === key.toLowerCase())) continue;
+    if (u.searchParams.getAll(key).some(redirectParamIsProxyOrLocal)) u.searchParams.set(key, safe);
+  }
+  // Same for params carried in the hash fragment (#continue=.../proxy/...).
+  if (u.hash && u.hash.length > 1) {
+    try {
+      const hp = new URLSearchParams(u.hash.slice(1));
+      let changed = false;
+      for (const key of [...new Set([...hp.keys()])]) {
+        if (!REDIRECT_PARAM_KEYS.some((k) => k.toLowerCase() === key.toLowerCase())) continue;
+        if (hp.getAll(key).some(redirectParamIsProxyOrLocal)) { hp.set(key, safe); changed = true; }
+      }
+      if (changed) u.hash = hp.toString();
+    } catch {}
   }
   return u;
 }
@@ -646,9 +659,15 @@ function sanitizeRedirectParams(u, app) {
 // server sanitizes continue before it reaches Google.
 function rewriteGoogleSignInLiterals(text, app) {
   const safe = new URL(app.url).origin + "/";
-  let out = text.replace(/https?:\\?\/\\?\/accounts\.google\.com(?=\\?\/(?:ServiceLogin|v3\\?\/signin|o\\?\/oauth2))/g,
+  // ANY accounts.google.com literal (not just known sign-in paths): Flow
+  // builds ServiceLogin dynamically, e.g. "https://accounts.google.com" +
+  // "/ServiceLogin?continue=" + location.href, which escaped the old
+  // path-lookahead and navigated straight to Google with a /proxy/ continue.
+  let out = text.replace(/https?:\\?\/\\?\/accounts\.google\.com/g,
     `/proxy/${app.id}/@accounts.google.com`);
-  out = out.replace(/\/\/accounts\.google\.com(?=\/(?:ServiceLogin|v3\/signin|o\/oauth2))/g,
+  out = out.replace(/https?:\\u002[fF]\\u002[fF]accounts\.google\.com/g,
+    `/proxy/${app.id}/@accounts.google.com`);
+  out = out.replace(/\/\/accounts\.google\.com/g,
     `/proxy/${app.id}/@accounts.google.com`);
   // Literal bad continue values baked into HTML/JS/JSON.
   out = out.replace(/([?&](?:continue|redirect_uri|redirect|next|returnUrl|return_url)=)(?:https?%3A%2F%2F(?:localhost|127\.0\.0\.1)[^"'&\s\\]*|https?:\/\/(?:localhost|127\.0\.0\.1)[^"'&\s]*|[^"'&\s]*%2Fproxy%2F[^"'&\s\\]*|[^"'&\s]*\/proxy\/[^"'&\s]*)/gi,
@@ -712,43 +731,74 @@ window.addEventListener("load",clean);setInterval(clean,1500);
 var PREFIX=${JSON.stringify(prefix)},APPID=${JSON.stringify(app.id)},APPURL=${JSON.stringify(appHost === "flow.google.com" ? "https://flow.google.com/" : app.url)};
 try{var seed=${JSON.stringify(seed)};var flag="sg-seeded-"+APPID;
 if(seed.length&&!sessionStorage.getItem(flag)){seed.forEach(function(i){try{localStorage.setItem(i.name,i.value)}catch(e){}});sessionStorage.setItem(flag,"1");}}catch(e){}
+var OURL=window.URL;
 var RKEYS=["continue","redirect_uri","redirect","next","returnUrl","return_url","returnTo","return_to","callback","callbackUrl","callback_url"];
 function badRedir(v){if(!v)return false;v=String(v);
 for(var i=0;i<2;i++){if(/\/proxy\//i.test(v)||/(^|[/:@.])(localhost|127\.0\.0\.1)([:/]|$)/i.test(v))return true;
 try{var d=decodeURIComponent(v);if(d===v)break;v=d;}catch(e){break;}}
 return /\/proxy\//i.test(v)||/(^|[/:@.])(localhost|127\.0\.0\.1)([:/]|$)/i.test(v);}
-function cleanParams(x){try{RKEYS.forEach(function(k){var vs=x.searchParams.getAll(k);
-if(vs.length&&vs.some(badRedir))x.searchParams.set(k,APPURL);});}catch(e){}return x;}
-function hasBadParam(x){try{return RKEYS.some(function(k){return x.searchParams.getAll(k).some(badRedir);});}catch(e){return false;}}
+function isRKey(k){return RKEYS.some(function(r){return r.toLowerCase()===String(k).toLowerCase();});}
+function cleanParams(x){try{var keys=[];x.searchParams.forEach(function(v,k){if(keys.indexOf(k)<0)keys.push(k);});
+keys.forEach(function(k){if(isRKey(k)&&x.searchParams.getAll(k).some(badRedir))x.searchParams.set(k,APPURL);});
+if(x.hash&&x.hash.length>1){var hp=new URLSearchParams(x.hash.slice(1)),hc=false,hk=[];
+hp.forEach(function(v,k){if(hk.indexOf(k)<0)hk.push(k);});
+hk.forEach(function(k){if(isRKey(k)&&hp.getAll(k).some(badRedir)){hp.set(k,APPURL);hc=true;}});
+if(hc)x.hash=hp.toString();}}catch(e){}return x;}
+function hasBadParam(x){try{var bad=false;x.searchParams.forEach(function(v,k){if(isRKey(k)&&badRedir(v))bad=true;});
+return bad;}catch(e){return false;}}
 function rw(u){try{if(typeof u!=="string")u=String(u);
 if(!u||u.startsWith("data:")||u.startsWith("blob:")||u.startsWith("javascript:")||u.startsWith("#")||u.startsWith("mailto:")||u.startsWith("tel:"))return u;
 if(u.startsWith("//"))u=location.protocol+u;
-var x=new URL(u,location.href);
+var x=new OURL(u,location.href);
 if(x.protocol!=="http:"&&x.protocol!=="https:")return u;
 cleanParams(x);
 if(x.host===location.host&&x.pathname.startsWith("/proxy/"))return x.pathname+x.search+x.hash;
 if(x.host!==location.host){return "/proxy/"+APPID+"/@"+x.host+x.pathname+x.search+x.hash;}
 if(!/^\/(api|admin|studio|flow)(\/|$)/.test(x.pathname)){return PREFIX+x.pathname+x.search+x.hash;}
 return u;}catch(e){return u}}
+// Dynamic construction escape: Flow JS may do
+//   var u=new URL("https://accounts.google.com/ServiceLogin");
+//   u.searchParams.set("continue",location.href); location.href=u;
+// Navigation API cannot cancel cross-origin navigations, so rewrite at
+// construction time: accounts.google.com URLs become same-origin proxy
+// URLs and any continue containing /proxy/ (any host) becomes APPURL.
+try{var SGURL=function(u,b){var x=b!==undefined?new OURL(u,b):new OURL(u);
+try{cleanParams(x);
+if(x.hostname==="accounts.google.com")return new OURL("/proxy/"+APPID+"/@accounts.google.com"+x.pathname+x.search+x.hash,location.href);
+}catch(e){}return x;};
+SGURL.prototype=OURL.prototype;
+if(OURL.createObjectURL)SGURL.createObjectURL=OURL.createObjectURL.bind(OURL);
+if(OURL.revokeObjectURL)SGURL.revokeObjectURL=OURL.revokeObjectURL.bind(OURL);
+if(OURL.parse)SGURL.parse=function(u,b){try{return new SGURL(u,b);}catch(e){return null;}};
+window.URL=SGURL;}catch(e){}
+try{["set","append"].forEach(function(m){var orig=URLSearchParams.prototype[m];
+URLSearchParams.prototype[m]=function(k,v){if(isRKey(k)&&badRedir(v))v=APPURL;return orig.call(this,k,v);};});}catch(e){}
+// setAttribute bypasses the href/action property setters wrapped below.
+try{var _sa=Element.prototype.setAttribute;Element.prototype.setAttribute=function(n,v){
+try{var ln=String(n).toLowerCase();
+if((ln==="href"&&this.tagName==="A")||(ln==="action"&&this.tagName==="FORM")){
+var x=new OURL(v,location.href);
+if(x.hostname==="accounts.google.com"||hasBadParam(x))v=rw(String(v));}}catch(e){}
+return _sa.call(this,n,v);};}catch(e){}
 var of=window.fetch;window.fetch=function(i,o){try{if(typeof i==="string"||i instanceof URL)i=rw(String(i));else if(i&&i.url){var nu=rw(i.url);if(nu!==i.url){try{i=new Request(nu,i);}catch(e){i=nu;}}}}catch(e){}return of.call(this,i,o)};
 var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=rw(u);return xo.apply(this,arguments)};
 if(navigator.sendBeacon){var ob=navigator.sendBeacon.bind(navigator);navigator.sendBeacon=function(u,d){return ob(rw(u),d)};}
-var OW=window.WebSocket;window.WebSocket=function(u,p){try{var x=new URL(u,location.href);
+var OW=window.WebSocket;window.WebSocket=function(u,p){try{var x=new OURL(u,location.href);
 if(x.host!==location.host||x.pathname.startsWith("/proxy/")===false){var proto=location.protocol==="https:"?"wss:":"ws:";
 u=proto+"//"+location.host+PREFIX+x.pathname+x.search;}}catch(e){}
 return p?new OW(u,p):new OW(u)};window.WebSocket.prototype=OW.prototype;
 ["pushState","replaceState"].forEach(function(k){var orig=history[k];history[k]=function(s,t,u){if(u)u=rw(String(u));return orig.call(this,s,t,u)}});
-var _open=window.open;window.open=function(u){try{if(u){var x=new URL(u,location.href);
+var _open=window.open;window.open=function(u){try{if(u){var x=new OURL(u,location.href);
 if(x.hostname==="accounts.google.com"||hasBadParam(x))u=rw(String(u));}}catch(err){}
 return _open.apply(window,arguments.length?[u].concat([].slice.call(arguments,1)):arguments)};
 document.addEventListener("click",function(e){var t=e.target.closest&&e.target.closest("button,a");if(t&&/create with google flow|sign in with google/i.test(t.textContent||"")){e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();location.href="/proxy/"+APPID+"/@accounts.google.com/ServiceLogin?continue="+encodeURIComponent(APPURL);return;}},true);
 function fixForm(f,sub){try{var a=(sub&&sub.formAction)||f.getAttribute("action")||f.action;if(a){var r=rw(a);if(sub&&sub.formAction)sub.formAction=r;else f.action=r;}
-f.querySelectorAll("input[name]").forEach(function(inp){if(RKEYS.indexOf(inp.name)>-1&&badRedir(inp.value))inp.value=APPURL;});}catch(err){}}
+f.querySelectorAll("input[name]").forEach(function(inp){if(isRKey(inp.name)&&badRedir(inp.value))inp.value=APPURL;});}catch(err){}}
 document.addEventListener("submit",function(e){fixForm(e.target,e.submitter);},true);
 var _fs=HTMLFormElement.prototype.submit;HTMLFormElement.prototype.submit=function(){fixForm(this);return _fs.call(this)};
 if(HTMLFormElement.prototype.requestSubmit){var _fr=HTMLFormElement.prototype.requestSubmit;HTMLFormElement.prototype.requestSubmit=function(sub){fixForm(this,sub);return _fr.call(this,sub)};}
 function fixAnchor(a){try{var h=a.getAttribute("href");if(!h||h.startsWith("#")||h.startsWith("javascript:")||h.startsWith("mailto:")||h.startsWith("tel:"))return;
-var x=new URL(h,location.href);
+var x=new OURL(h,location.href);
 if(x.hostname==="accounts.google.com"||hasBadParam(x)||(x.host===location.host&&!x.pathname.startsWith("/proxy/")&&!/^\/(api|admin|studio|flow)(\/|$)/.test(x.pathname))){
 var r=rw(h);if(r!==h)a.setAttribute("href",r);}}catch(err){}}
 document.addEventListener("click",function(e){var a=e.target.closest&&e.target.closest("a[href]");if(a)fixAnchor(a);},true);
@@ -762,7 +812,7 @@ window.addEventListener("load",scanDom);setInterval(scanDom,2000);
 // Intercept JS setting a.href / form.action directly.
 try{var ahd=Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype,"href");
 if(ahd&&ahd.set&&ahd.configurable){Object.defineProperty(HTMLAnchorElement.prototype,"href",{configurable:true,enumerable:ahd.enumerable,
-get:ahd.get,set:function(v){try{var x=new URL(v,location.href);
+get:ahd.get,set:function(v){try{var x=new OURL(v,location.href);
 if(x.hostname==="accounts.google.com"||hasBadParam(x))v=rw(String(v));}catch(e){}return ahd.set.call(this,v);}});}}catch(e){}
 try{var fad=Object.getOwnPropertyDescriptor(HTMLFormElement.prototype,"action");
 if(fad&&fad.set&&fad.configurable){Object.defineProperty(HTMLFormElement.prototype,"action",{configurable:true,enumerable:fad.enumerable,
@@ -772,9 +822,13 @@ get:fad.get,set:function(v){return fad.set.call(this,rw(String(v)));}});}}catch(
 // navigation to accounts.google.com (or any bad continue) and re-issue
 // it through the proxy with continue=APPURL. Same-origin proxy
 // navigations are additionally sanitized server-side before upstream.
+try{["assign","replace"].forEach(function(m){var orig=Location.prototype[m];
+if(orig){Location.prototype[m]=function(u){try{var x=new OURL(u,location.href);
+if(x.hostname==="accounts.google.com"||hasBadParam(x))u=rw(String(u));}catch(e){}
+return orig.call(this,u);};}});}catch(e){}
 try{if(window.navigation&&navigation.addEventListener){var navBusy=false;
 navigation.addEventListener("navigate",function(e){try{if(navBusy)return;
-var dest=new URL(e.destination.url);
+var dest=new OURL(e.destination.url);
 if(dest.hostname==="accounts.google.com"||hasBadParam(dest)){
 var target=rw(dest.href);
 if(target!==dest.href&&e.cancelable){e.preventDefault();navBusy=true;
@@ -864,7 +918,8 @@ async function handleProxy(req, res, url) {
       try {
         const params = new URLSearchParams(body.toString("utf8"));
         let changed = false;
-        for (const key of REDIRECT_PARAM_KEYS) {
+        for (const key of [...new Set([...params.keys()])]) {
+          if (!REDIRECT_PARAM_KEYS.some((k) => k.toLowerCase() === key.toLowerCase())) continue;
           if (params.getAll(key).some(redirectParamIsProxyOrLocal)) { params.set(key, appUrl.origin + "/"); changed = true; }
         }
         if (changed) body = Buffer.from(params.toString());
