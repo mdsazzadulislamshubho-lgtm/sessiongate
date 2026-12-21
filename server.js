@@ -1794,11 +1794,28 @@ function setJobProgress(job, pct, stage) {
   job.updatedAt = new Date().toISOString();
   return job.progress;
 }
+const VIDEO_MODELS = ["Lower Priority", "Veo 3.1 - Lite [Lower Priority]", "Omni 1.2 Flash", "Veo 3.1 Fast", "Veo 3.1 Quality"];
+const IMAGE_MODELS = ["Nano Banana 3", "Nano Banana 2.1", "Imagen 4"];
+function normalizeModel(mode, model) {
+  const list = mode === "video" ? VIDEO_MODELS : IMAGE_MODELS;
+  const want = String(model || "").trim().toLowerCase();
+  return list.find((m) => m.toLowerCase() === want) || list[0];
+}
+function normalizeDuration(d) { // Reelovio/Flow: shudhu 4/6/8 second
+  const want = Number(d) || 8;
+  return [4, 6, 8].reduce((a, b) => Math.abs(b - want) < Math.abs(a - want) ? b : a);
+}
+function normalizeResolution(mode, r) {
+  const list = mode === "video" ? ["360p", "720p", "1080p"] : ["1K", "2K", "4K"];
+  return list.find((x) => x.toLowerCase() === String(r || "").trim().toLowerCase()) || (mode === "video" ? "720p" : "2K");
+}
 function jobView(job) {
   const v = { id: job.id, status: job.status, progress: job.status === "done" ? 100 : (job.progress || 0),
     stage: job.stage || job.status, results: job.results || [], error: job.error || null,
     refunded: !!job.refunded, server: job.serverName || null, attempt: job.attempt || 0,
-    mode: job.mode, count: job.count, createdAt: job.createdAt, updatedAt: job.updatedAt || job.createdAt };
+    mode: job.mode, count: job.count, model: job.model || null, aspect: job.aspect || null,
+    duration: job.duration || null, resolution: job.resolution || null, submode: job.submode || null,
+    createdAt: job.createdAt, updatedAt: job.updatedAt || job.createdAt };
   return { ...v, job: v }; // flat + nested: purono/new client duitai cholbe
 }
 function refundJob(job) {
@@ -1906,8 +1923,8 @@ async function executeFlowWorker(job, app) { // Flow/Reelovio UI worker: saved s
       const e = new Error("Flow access nai ei account/IP te (/unavailable) — session thik thakleo Google access dicche na");
       e.nonRetryable = true; throw e;
     }
-    if (/accounts\.google\.com|\/signin/i.test(page.url())) {
-      const e = new Error("Flow session login nai — admin abar cookie import / session save koro");
+    if (/__rv_login|accounts\.google\.com|\/signin/i.test(page.url())) {
+      const e = new Error("Reelovio/Flow session login nai — admin abar login kore session save koro");
       e.nonRetryable = true; throw e;
     }
     setJobProgress(job, 20, "Flow workspace ready, new project");
@@ -1945,31 +1962,46 @@ async function executeFlowWorker(job, app) { // Flow/Reelovio UI worker: saved s
       if (await el.isVisible().catch(() => false)) { await el.click().catch(() => {}); await page.waitForTimeout(800); break; }
     }
     await clickText(job.mode === "video" ? /^video$/i : /^image$/i);
-    if (job.submode) await clickText(new RegExp("^" + job.submode + "$", "i"));
-    await clickText(/lower priority/i); // shudhu Lower Priority model
-    if (job.aspect) await clickText(new RegExp(job.aspect.replace(":", "\\s*:\\s*")));
-    if (job.resolution) await clickText(new RegExp("^" + String(job.resolution).replace("p", "\\s*p") + "$", "i"));
+    if (job.mode === "video" && job.submode) await clickText(new RegExp("^" + job.submode + "$", "i"));
+    // Model hubuhu: Studio te jeta select, Reelovio/Flow teo setai.
+    // Age model menu kholar chesta, tarpor exact option click.
+    const modelPatterns = {
+      "Lower Priority": /lower priority/i,
+      "Veo 3.1 - Lite [Lower Priority]": /veo 3\.1.*lite|lower priority/i,
+      "Omni 1.2 Flash": /omni.*flash/i,
+      "Veo 3.1 Fast": /veo 3\.1.*fast/i,
+      "Veo 3.1 Quality": /veo 3\.1.*quality/i,
+      "Nano Banana 3": /nano banana 3/i,
+      "Nano Banana 2.1": /nano banana 2/i,
+      "Imagen 4": /imagen 4/i,
+    };
+    const modelRe = modelPatterns[job.model] || new RegExp(String(job.model || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    for (const sel of ['[aria-label*="model" i]', 'button:has-text("Lower Priority")', 'button:has-text("Omni")', 'button:has-text("Veo")', 'button:has-text("Nano Banana")', 'button:has-text("Imagen")']) {
+      const el = page.locator(sel).first();
+      if (await el.isVisible().catch(() => false)) { await el.click().catch(() => {}); await page.waitForTimeout(700); break; }
+    }
+    await clickText(modelRe);
+    if (job.aspect) await clickText(new RegExp("^" + job.aspect.replace(":", "\\s*:\\s*") + "$"));
+    if (job.resolution) await clickText(new RegExp("^" + String(job.resolution).replace(/([pk])$/i, "\\s*$1") + "$", "i"));
     if (job.mode === "video") {
-      const want = Number(job.duration) || 8;
-      const slider = page.locator('input[type="range"]').first();
-      let sliderOk = false;
-      if (await slider.isVisible().catch(() => false)) {
-        sliderOk = await slider.evaluate((el, v) => {
-          const min = Number(el.min || 0), max = Number(el.max || 0);
-          if (!(max > min) || v < min || v > max) return false;
-          el.value = String(v);
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-          el.dispatchEvent(new Event("change", { bubbles: true }));
-          return Number(el.value) === v;
-        }, want).catch(() => false);
-      }
-      if (!sliderOk) {
-        const d = [4, 6, 8].reduce((a, b) => Math.abs(b - want) < Math.abs(a - want) ? b : a);
-        await clickText(new RegExp(`^${d}s$|^${d} ?sec`, "i"));
+      const d = normalizeDuration(job.duration); // 4/6/8 hubuhu
+      job.duration = d;
+      let durOk = false;
+      const durBtn = page.getByText(new RegExp(`^${d}s$|^${d} ?sec(ond)?s?$`, "i")).first();
+      if (await durBtn.isVisible().catch(() => false)) { await durBtn.click().catch(() => {}); durOk = true; await page.waitForTimeout(700); }
+      if (!durOk) {
+        const slider = page.locator('input[type="range"]').first();
+        if (await slider.isVisible().catch(() => false)) {
+          await slider.evaluate((el, v) => {
+            el.value = String(v);
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+          }, d).catch(() => {});
+        }
       }
     }
     setJobProgress(job, 46, "settings done, prompt dicche");
-    if (job.count > 1) await clickText(new RegExp(`x${job.count}\\b`, "i"));
+    await clickText(new RegExp(`^x${job.count}$`, "i"));
     // Prompt
     const box = page.locator('textarea[placeholder*="prompt" i], textarea[placeholder*="describe" i], textarea, [contenteditable="true"]').last();
     await box.waitFor({ state: "visible", timeout: 60000 });
@@ -2046,12 +2078,12 @@ async function getWorkerPage(job, app) {
 }
 async function executeOnServer(job, server) {
   // Muse worker: our logged-in Muse account makes the media and sends it back.
-  // Routing: age Google Flow session (Server 1/2/3), tarpor Reelovio, tarpor Muse.
+  // Routing: age Reelovio session (user order), tarpor Google Flow, tarpor Muse.
+  const reelovio = db.apps.find((a) => a.sessionEnc && (/reelovio/i.test(a.name) || /reelovio\.com/i.test(a.url || "")));
+  if (reelovio) return executeFlowWorker(job, reelovio);
   const flowApp = db.apps.filter((a) => a.sessionEnc && (a.kind === "flow" || /flow\.google\.com/i.test(a.url || "")))
     .sort((a, b) => (a.serverSlot || 99) - (b.serverSlot || 99))[0];
   if (flowApp) return executeFlowWorker(job, flowApp);
-  const reelovio = db.apps.find((a) => /reelovio/i.test(a.name) && a.sessionEnc);
-  if (reelovio) return executeFlowWorker(job, reelovio);
   const app = db.apps.find((a) => /muse/i.test(a.name) && a.sessionEnc) ||
               db.apps.find((a) => a.sessionEnc);
   if (!app) { const e = new Error("Worker account connect kora nai — admin age login kore session save korbe"); e.nonRetryable = true; throw e; }
@@ -2075,8 +2107,8 @@ async function executeOnServer(job, server) {
     const kind = job.mode === "video" ? "video" : "image";
     const instruction =
       `Amar website theke pathano command: flow.reelovio.com e giye thik ei prompt diye ${kind} banao, prompt hubuhu use koro, kichu sajabe na: "${job.prompt}". ` +
-      `Settings hubuhu: aspect ${job.aspect || "16:9"}${job.mode === "video" ? `, duration ${job.duration || 10} seconds, resolution ${job.resolution || "720p"}` : `, resolution ${job.resolution || "2K"}`}, ` +
-      `count ${job.count}, model Lower Priority (shudhu Lower Priority model select korbe, onno model na). ` +
+      `Settings hubuhu: aspect ${job.aspect || "16:9"}${job.mode === "video" ? `, duration ${normalizeDuration(job.duration)} seconds (4/6/8 er moddhe), resolution ${job.resolution || "720p"}, ${job.submode || "ingredients"} mode` : `, resolution ${job.resolution || "2K"}`}, ` +
+      `count x${job.count}, model ${job.model} (thik ei model tai select korbe). ` +
       `Video/image ready hole sathe sathe download kore ei chat e pathiye dao. Shudhu generated ${kind} tai pathao.`;
     for (let attempt = 0; attempt < 2; attempt++) {
       await box.click();
@@ -2262,9 +2294,9 @@ const server = http.createServer(async (req, res) => {
         const job = { id: "job-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
           username: "api", prompt, mode,
           count: Math.max(1, Math.min(4, Math.round(b.count || 1))),
-          model: "Lower Priority", aspect: b.aspect || (mode === "video" ? "16:9" : ""),
-          duration: b.duration || (mode === "video" ? 10 : null),
-          resolution: b.resolution || (mode === "video" ? "720p" : "2K"), cost: 0,
+          model: normalizeModel(mode, b.model), aspect: b.aspect || (mode === "video" ? "16:9" : "9:16"),
+          duration: mode === "video" ? normalizeDuration(b.duration) : null,
+          resolution: normalizeResolution(mode, b.resolution), submode: b.submode || null, cost: 0,
           refs: Array.isArray(b.refs) ? b.refs.filter((r) => typeof r === "string" && r.startsWith("data:image")).slice(0, 5) : [],
           status: "queued", progress: 1, stage: "queued", results: [], createdAt: new Date().toISOString() };
         studioJobs.set(job.id, job);
@@ -2290,8 +2322,9 @@ if (p.startsWith("/api/service/jobs")) {
         const mode = b.mode === "video" ? "video" : "image";
         const job = { id: "job-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
           username: "service", prompt, mode, count,
-          model: "Lower Priority", aspect: b.aspect || "",
-          duration: b.duration || null, resolution: b.resolution || null, cost: 0,
+          model: normalizeModel(mode, b.model), aspect: b.aspect || "9:16",
+          duration: mode === "video" ? normalizeDuration(b.duration) : null,
+          resolution: normalizeResolution(mode, b.resolution), submode: b.submode || null, cost: 0,
           refs: Array.isArray(b.refs) ? b.refs.filter((r) => typeof r === "string" && r.startsWith("data:image")).slice(0, 5) : [],
           status: "queued", progress: 1, stage: "queued", results: [], createdAt: new Date().toISOString() };
         studioJobs.set(job.id, job);
@@ -2387,7 +2420,7 @@ if (p.startsWith("/api/service/jobs")) {
         const count = Math.max(1, Math.min(4, Math.round(b.count || 1)));
         const mode = b.mode === "video" ? "video" : "image";
         const cs = creditSettings();
-        const dur = Number(b.duration) || 5;
+        const dur = mode === "video" ? normalizeDuration(b.duration) : 0;
         const cost = count * (mode === "image" ? cs.image_cost : dur <= 5 ? cs.video_5 : dur <= 10 ? cs.video_10 : cs.video_15);
         const holder = studioCredits(auth);
         if (!holder) return sendJson(res, 403, { error: "Account pawa jayni" });
@@ -2395,8 +2428,8 @@ if (p.startsWith("/api/service/jobs")) {
         holder.credits -= cost; creditTx(auth.username, auth.username, -cost, "generation", mode); saveDb();
         const job = { id: "job-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
           username: auth.username, prompt, mode, count,
-          model: "Lower Priority", aspect: b.aspect || "",
-          duration: b.duration || null, resolution: b.resolution || null, submode: b.submode || null, cost,
+          model: normalizeModel(mode, b.model), aspect: b.aspect || "9:16",
+          duration: mode === "video" ? dur : null, resolution: normalizeResolution(mode, b.resolution), submode: b.submode || null, cost,
           refs: Array.isArray(b.refs) ? b.refs.filter((r) => typeof r === "string" && r.startsWith("data:image")).slice(0, 5) : [],
           status: "queued", progress: 1, stage: "queued", results: [], createdAt: new Date().toISOString() };
         studioJobs.set(job.id, job); genRecord(job, "pending"); saveDb();
