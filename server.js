@@ -407,7 +407,7 @@ const FLOW_URL = process.env.FLOW_URL || "https://flow.google.com/";
 // diye pathay, tai ei host gula allowed na thakle proxy 403 dito, Flow
 // app access-check fail kore /unavailable dekhaito (57 cookie thaka
 // sotteo). Suffix match hoy: googleapis.com dile sob subdomain cholbe.
-const FLOW_DOMAINS = "flow.google.com,labs.google,accounts.google.com,google.com,ogs.google.com,play.google.com,googleapis.com,gstatic.com,googleusercontent.com,googlevideo.com,ytimg.com,youtube.com,google-analytics.com,googletagmanager.com";
+const FLOW_DOMAINS = "flow.google.com,labs.google,accounts.google.com,google.com,google.com.bd,ogs.google.com,play.google.com,googleapis.com,gstatic.com,googleusercontent.com,ggpht.com,googlevideo.com,ytimg.com,youtube.com,google-analytics.com,googletagmanager.com,recaptcha.net,firebaseapp.com,firebaseio.com";
 function ensureFlowServers() {
   let changed = false;
   // Purono Google Flow app thakle setake Server 1 baniye nao (session thakbe).
@@ -956,19 +956,34 @@ function jarCookieHeader(jar, targetUrl) {
 // header-e bosate hoy, cookie value user-er browser-e jay na.
 // origin hote hobe page-er origin (https://flow.google.com), API host na.
 function sapisidAuthHeader(jar, origin) {
-  const names = [["SAPISID", "SAPISIDHASH"], ["__Secure-3PAPISID", "SAPISID3PHASH"], ["__Secure-1PAPISID", "SAPISID1PHASH"]];
+  // Asol browser (gapi/closure) ek header-e tin scheme-i pathay:
+  // "SAPISIDHASH ts_hash SAPISID1PHASH ts_hash SAPISID3PHASH ts_hash".
+  // Kichu Google API 3P/1P variant verify kore, tai ja ja cookie ache
+  // sob scheme eksathe bosao, sudhu prothom ta na.
+  const names = [["SAPISID", "SAPISIDHASH"], ["__Secure-1PAPISID", "SAPISID1PHASH"], ["__Secure-3PAPISID", "SAPISID3PHASH"]];
+  const ts = Math.floor(Date.now() / 1000);
+  const parts = [];
   for (const [name, scheme] of names) {
     for (const c of jar.cookies.values()) {
       if (c.name !== name || !c.value) continue;
       const dom = cookieDomainOf(c);
       if (dom && dom !== "google.com" && !dom.endsWith(".google.com")) continue;
       if (c.expires && c.expires > 0 && c.expires < Date.now() / 1000) continue;
-      const ts = Math.floor(Date.now() / 1000);
       const hash = crypto.createHash("sha1").update(`${ts} ${c.value} ${origin}`).digest("hex");
-      return `${scheme} ${ts}_${hash}`;
+      parts.push(`${scheme} ${ts}_${hash}`);
+      break;
     }
   }
-  return null;
+  return parts.length ? parts.join(" ") : null;
+}
+// Client JS document.cookie dekhte pay na, tai nije SAPISIDHASH banale
+// seta bhul/empty hash hobe. Server-er banano hash-i bosbe: client-er
+// SAPISID* token fele dao, onno scheme (Bearer OAuth) thakle rekhe dao.
+function mergeSapisidAuth(existing, serverAuth) {
+  const kept = String(existing || "")
+    .replace(/\bSAPISID(?:1P|3P)?HASH\s+\S+/gi, " ")
+    .replace(/\s+/g, " ").trim();
+  return [kept, serverAuth].filter(Boolean).join(" ") || null;
 }
 function jarStoreSetCookie(jar, setCookie, targetUrl) {
   // One Set-Cookie string (fetch getSetCookie gives an array).
@@ -1415,14 +1430,15 @@ async function handleProxy(req, res, url) {
     const cookieHeader = jarCookieHeader(jar, tgt);
     if (cookieHeader) headers["cookie"] = cookieHeader; else delete headers["cookie"];
     // Google API host-e SAPISIDHASH authorization server-side bosao
-    // (page JS cookie dekhte pay na bole nije banate pare na).
-    if (isFlowApp(app) && !headers["authorization"] &&
+    // (page JS cookie dekhte pay na bole nije banate pare na; nije
+    // banale bhul hash hobe, tai client-er SAPISID* token override).
+    // x-goog-api-key / x-goog-request-params / x-client-data ityadi
+    // client header generic loop-ei forward hoy, ekhane chowa hoy na.
+    if (isFlowApp(app) &&
         /(^|\.)(googleapis\.com|labs\.google|google\.com)$/.test(tgt.hostname)) {
       const auth = sapisidAuthHeader(jar, pageOrigin);
-      if (auth) headers["authorization"] = auth;
-      if (/(^|\.)googleapis\.com$/.test(tgt.hostname) && !headers["x-goog-authuser"]) {
-        headers["x-goog-authuser"] = "0";
-      }
+      if (auth) headers["authorization"] = mergeSapisidAuth(headers["authorization"], auth);
+      if (!headers["x-goog-authuser"]) headers["x-goog-authuser"] = "0";
     }
     const up = await outboundFetch(tgt, { method: req.method, headers, body, redirect: "manual" });
     for (const sc of up.headers.getSetCookie ? up.headers.getSetCookie() : []) {
@@ -2786,11 +2802,16 @@ server.on("upgrade", (req, socket, head) => {
   const protocols = (req.headers["sec-websocket-protocol"] || "").split(",").map((s) => s.trim()).filter(Boolean);
   const wsCookie = jarCookieHeader(jar, new URL(rest, targetOrigin));
   const wsAgent = outboundWsAgent(target);
+  const wsOrigin = isFlowApp(app) ? "https://flow.google.com" : appUrl.origin;
+  const wsAuth = isFlowApp(app) &&
+    /(^|\.)(googleapis\.com|labs\.google|google\.com)$/.test(targetHost)
+    ? sapisidAuthHeader(jar, wsOrigin) : null;
   const upstream = new WsClient(target.toString(), protocols.length ? protocols : undefined, {
     ...(wsAgent ? { agent: wsAgent } : {}),
     headers: {
       ...(wsCookie ? { cookie: wsCookie } : {}),
-      origin: isFlowApp(app) ? "https://flow.google.com" : appUrl.origin,
+      ...(wsAuth ? { authorization: wsAuth, "x-goog-authuser": "0" } : {}),
+      origin: wsOrigin,
       "user-agent": req.headers["user-agent"] || "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       "accept-language": req.headers["accept-language"] || "en-US,en;q=0.9",
     },
@@ -2816,6 +2837,6 @@ if (require.main === module) {
     if (!db.admin) console.log("First run: open the site and create the admin account.");
   });
 }
-module.exports = { jarCookieHeader, jarStoreSetCookie, sapisidAuthHeader, hostAllowed, FLOW_DOMAINS,
+module.exports = { jarCookieHeader, jarStoreSetCookie, sapisidAuthHeader, mergeSapisidAuth, hostAllowed, FLOW_DOMAINS,
   parseOutboundProxy, maskOutboundProxy, publicOutboundProxy, outboundFetch,
   flowDiagnostic, diagChain, diagCookieSummary, sanitizeDiagUrl };
