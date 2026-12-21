@@ -282,7 +282,9 @@ function connectViaOutboundProxy(p, targetHost, targetPort) {
 async function outboundFetch(url, opts = {}) {
   const p = outboundProxyConfig();
   const u = new URL(url);
-  if (!p || isLocalHost(u.hostname)) return fetch(url, opts);
+  // opts.bypassProxy sudhu admin flow-diagnostic compare mode-e use hoy
+  // (proxy IP vs direct IP alada kore bojhar jonno); normal proxy path-e na.
+  if (!p || opts.bypassProxy || isLocalHost(u.hostname)) return fetch(url, opts);
   const targetPort = Number(u.port) || (u.protocol === "https:" ? 443 : 80);
   let sock = await connectViaOutboundProxy(p, u.hostname, targetPort);
   if (u.protocol === "https:") {
@@ -405,7 +407,7 @@ const FLOW_URL = process.env.FLOW_URL || "https://flow.google.com/";
 // diye pathay, tai ei host gula allowed na thakle proxy 403 dito, Flow
 // app access-check fail kore /unavailable dekhaito (57 cookie thaka
 // sotteo). Suffix match hoy: googleapis.com dile sob subdomain cholbe.
-const FLOW_DOMAINS = "flow.google.com,labs.google,accounts.google.com,google.com,googleapis.com,gstatic.com,googleusercontent.com,googlevideo.com,ytimg.com,youtube.com,google-analytics.com,googletagmanager.com";
+const FLOW_DOMAINS = "flow.google.com,labs.google,accounts.google.com,google.com,ogs.google.com,play.google.com,googleapis.com,gstatic.com,googleusercontent.com,googlevideo.com,ytimg.com,youtube.com,google-analytics.com,googletagmanager.com";
 function ensureFlowServers() {
   let changed = false;
   // Purono Google Flow app thakle setake Server 1 baniye nao (session thakbe).
@@ -1506,6 +1508,216 @@ async function handleProxy(req, res, url) {
   return true;
 }
 
+// ---------- admin Flow diagnostic ----------
+// Keno proxy Flow /unavailable dekhay seta ber korar jonno: saved session
+// diye (isolated jar-e, live proxy jar mutate na kore) outbound proxy
+// diye flow.google.com/ root-e GET kore redirect chain/status/marker
+// report kore. Cookie VALUE kokhonoi return hoy na — sudhu name, domain,
+// count ar key-cookie presence. Proxy password-o na (host/port/source).
+function diagJarFromSession(app) {
+  const jar = { cookies: new Map(), seededAt: Date.now(), origins: [] };
+  if (!app.sessionEnc) return jar;
+  try {
+    const state = decryptJSON(app.sessionEnc);
+    for (const c of state.cookies || []) {
+      jar.cookies.set(`${c.name}|${cookieDomainOf(c)}|${c.path || "/"}`, { ...c });
+    }
+    jar.origins = state.origins || [];
+  } catch { /* noshto session hole empty jar; summary-te count 0 dekhabe */ }
+  return jar;
+}
+const DIAG_KEY_COOKIES = ["SID", "HSID", "SSID", "APISID", "SAPISID",
+  "__Secure-1PSID", "__Secure-3PSID", "__Secure-1PAPISID", "__Secure-3PAPISID",
+  "__Secure-1PSIDTS", "__Secure-3PSIDTS", "NID", "AEC", "SOCS", "CONSENT"];
+function diagCookieSummary(jar) {
+  const now = Date.now() / 1000;
+  const byDomain = {};
+  const present = {};
+  let expired = 0;
+  for (const c of jar.cookies.values()) {
+    const dom = cookieDomainOf(c) || "(host-only/no-domain)";
+    byDomain[dom] = (byDomain[dom] || 0) + 1;
+    if (c.expires && c.expires > 0 && c.expires < now) expired++;
+    if (DIAG_KEY_COOKIES.includes(c.name)) {
+      (present[c.name] = present[c.name] || []).push(dom);
+    }
+  }
+  const keyCookies = {};
+  for (const name of DIAG_KEY_COOKIES) keyCookies[name] = present[name] || false;
+  return { total: jar.cookies.size, expired, byDomain, keyCookies,
+    sapisidAuthPossible: !!sapisidAuthHeader(jar, "https://flow.google.com") };
+}
+function sanitizeDiagUrl(raw, base) {
+  try {
+    const u = new URL(raw, base);
+    u.hash = "";
+    for (const key of [...u.searchParams.keys()]) {
+      if (/token|code|auth|key|secret|session|password|credential|sid/i.test(key)) {
+        u.searchParams.set(key, "[redacted]");
+      }
+    }
+    return u.toString();
+  } catch { return String(raw || "").slice(0, 300); }
+}
+async function diagChain(app, jar, { bypassProxy = false, maxHops = 10 } = {}) {
+  const hops = [];
+  let current = new URL("https://flow.google.com/");
+  let final = null;
+  for (let i = 0; i < maxHops; i++) {
+    // handleProxy-r navigation header-i mimic koro, jate diagnostic
+    // result asol proxy request-er sathe mile.
+    const headers = {
+      "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      "sec-ch-ua": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+      "sec-ch-ua-mobile": "?0",
+      "sec-ch-ua-platform": '"Windows"',
+      "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+      "accept-language": "en-US,en;q=0.9",
+      "referer": "https://flow.google.com/",
+      "sec-fetch-site": current.hostname === "flow.google.com" ? "same-origin" : "cross-site",
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document",
+      "sec-fetch-user": "?1",
+      "upgrade-insecure-requests": "1",
+    };
+    const cookieHeader = jarCookieHeader(jar, current);
+    if (cookieHeader) headers["cookie"] = cookieHeader;
+    let authorizationScheme = null;
+    if (/(^|\.)(googleapis\.com|labs\.google|google\.com)$/.test(current.hostname)) {
+      const auth = sapisidAuthHeader(jar, "https://flow.google.com");
+      if (auth) { headers["authorization"] = auth; authorizationScheme = auth.split(" ")[0]; }
+    }
+    const cookieNamesSent = cookieHeader
+      ? cookieHeader.split(";").map((s) => s.trim().split("=")[0]).filter(Boolean) : [];
+    const started = Date.now();
+    let up;
+    try {
+      up = await outboundFetch(current.toString(), { method: "GET", headers, redirect: "manual", bypassProxy });
+    } catch (e) {
+      const hop = { url: sanitizeDiagUrl(current.toString()), error: e.cause?.message || e.message,
+        elapsedMs: Date.now() - started, cookieCountSent: cookieNamesSent.length, cookieNamesSent };
+      hops.push(hop);
+      final = hop;
+      break;
+    }
+    const setCookieNames = (up.headers.getSetCookie ? up.headers.getSetCookie() : [])
+      .map((sc) => sc.split("=")[0].trim()).filter(Boolean);
+    for (const sc of up.headers.getSetCookie ? up.headers.getSetCookie() : []) {
+      jarStoreSetCookie(jar, sc, current);
+    }
+    const location = up.headers.get("location");
+    const ctype = up.headers.get("content-type") || "";
+    let bodyBytes = 0, title = null, markers = null;
+    if (/text\/html|application\/json|text\/plain/.test(ctype) || up.status >= 300) {
+      try {
+        const text = await up.text();
+        bodyBytes = Buffer.byteLength(text);
+        const tm = text.match(/<title[^>]*>([^<]{0,200})<\/title>/i);
+        if (tm) title = tm[1].trim();
+        markers = {
+          unavailable: /don'?t have access to Flow|not available in your country|isn'?t available/i.test(text),
+          workspace: /What should we create/i.test(text),
+          aboutLanding: /Where the next wave|Create with Google Flow/i.test(text),
+          signIn: /accounts\.google\.com\/v3\/signin|Sign in to continue/i.test(text),
+          consent: /Before you continue|consent\.google/i.test(text),
+          captchaOrUnusual: /unusual traffic|automated queries|verify you are human|complete the captcha/i.test(text),
+        };
+      } catch { /* body pora na gele status/location-i jothesto */ }
+    } else {
+      try { await up.body?.cancel(); } catch {}
+    }
+    const hop = {
+      url: sanitizeDiagUrl(current.toString()),
+      status: up.status,
+      location: location ? sanitizeDiagUrl(location, current) : null,
+      contentType: ctype || null,
+      server: up.headers.get("server") || null,
+      cacheControl: up.headers.get("cache-control") || null,
+      bodyBytes, title, markers,
+      cookieCountSent: cookieNamesSent.length, cookieNamesSent,
+      authorizationScheme, setCookieNames,
+      elapsedMs: Date.now() - started,
+    };
+    hops.push(hop);
+    final = hop;
+    if (![301, 302, 303, 307, 308].includes(up.status) || !location) break;
+    let next;
+    try { next = new URL(location, current); } catch { break; }
+    if (!["http:", "https:"].includes(next.protocol)) break;
+    if (!hostAllowed(app, next.hostname)) { hop.stoppedAtExternalHost = next.hostname; break; }
+    current = next;
+  }
+  return { hops, finalUrl: final?.url || null, finalStatus: final?.status || null,
+    finalPath: (() => { try { return new URL(final?.url || "").pathname; } catch { return null; } })(),
+    redirectCount: Math.max(0, hops.length - 1) };
+}
+function diagVerdict(app, chain) {
+  const f = chain.hops[chain.hops.length - 1] || {};
+  if (!app.sessionEnc) return "session-missing: Server-e saved session nai, age Connect/Cookie import kore Session Save koro";
+  if (f.error) return `upstream-error: ${f.error} (proxy/network diye flow.google.com pouchano jayni)`;
+  if (f.markers?.unavailable || chain.finalPath === "/unavailable") {
+    return "upstream-unavailable: Google ei session + exit IP combination-e Flow access dicche na (account/region/IP reputation) — cookie pathano hocche kina cookieCountSent diye verify koro";
+  }
+  if (/accounts\.google\.com/.test(chain.finalUrl || "") || f.markers?.signIn) {
+    return "login-required: upstream session recognize koreni, Google sign-in-e pathacche — session cookie incomplete/expired hote pare";
+  }
+  if (chain.finalPath === "/about" || f.markers?.aboutLanding) {
+    return "public-landing: logged-in workspace asheni, /about landing esheche — session cookie upstream accept koreni";
+  }
+  if (f.markers?.captchaOrUnusual) return "blocked-unusual-traffic: Google automation/unusual-traffic block koreche";
+  if (f.markers?.consent) return "consent-wall: Google consent page-e atke ache";
+  if (f.status === 200 && f.markers?.workspace) return "ok: upstream workspace HTML diyeche, proxy root kaj korar kotha";
+  if (f.status === 200) return "ok-200-no-workspace-marker: root 200 esheche kintu workspace marker HTML-e nai (SPA JS diye load hote pare), browser-e Flow Open diye verify koro";
+  return `upstream-status-${f.status}: final status ${f.status}, chain-er location/title/marker dekho`;
+}
+async function flowDiagnostic(app, { compare = false, exitIp = true } = {}) {
+  const proxy = publicOutboundProxy();
+  const jar = diagJarFromSession(app);
+  const out = {
+    ok: true,
+    at: new Date().toISOString(),
+    app: { id: app.id, slot: app.serverSlot || null, name: app.name,
+      connected: !!app.sessionEnc, cookieCountStored: app.cookieCount || 0,
+      connectedAt: app.connectedAt || null, lastKeepaliveAt: app.lastKeepaliveAt || null },
+    outboundProxy: proxy.configured
+      ? { configured: true, protocol: proxy.protocol, source: proxy.source,
+          host: proxy.host, port: proxy.port, hasPassword: proxy.hasPassword }
+      : { configured: false, source: null },
+    session: diagCookieSummary(jar),
+    exitIp: null,
+    chain: null,
+    verdict: null,
+  };
+  if (exitIp) {
+    try {
+      const r = await outboundFetch("https://api.ipify.org?format=json", { headers: { accept: "application/json" } });
+      const j = await r.json().catch(() => ({}));
+      out.exitIp = j.ip || null;
+      out.exitIpStatus = r.status;
+    } catch (e) { out.exitIpError = e.cause?.message || e.message; }
+  }
+  out.chain = await diagChain(app, jar, {});
+  out.verdict = diagVerdict(app, out.chain);
+  if (compare) {
+    // Alada kore bojha: (1) cookie chara proxy IP diye ki hoy,
+    // (2) saved session direct (proxy bypass) IP diye ki hoy.
+    const noCookieJar = { cookies: new Map(), seededAt: Date.now(), origins: [] };
+    out.compare = {};
+    out.compare.noCookiesViaProxy = await diagChain(app, noCookieJar, {});
+    out.compare.noCookiesViaProxy.verdict = diagVerdict(app, out.compare.noCookiesViaProxy);
+    const directJar = diagJarFromSession(app);
+    out.compare.withSessionDirect = await diagChain(app, directJar, { bypassProxy: true });
+    out.compare.withSessionDirect.verdict = diagVerdict(app, out.compare.withSessionDirect);
+    try {
+      const r = await outboundFetch("https://api.ipify.org?format=json",
+        { headers: { accept: "application/json" }, bypassProxy: true });
+      const j = await r.json().catch(() => ({}));
+      out.compare.directExitIp = j.ip || null;
+    } catch (e) { out.compare.directExitIpError = e.cause?.message || e.message; }
+  }
+  return out;
+}
+
 // ---------- demo target site (proves the flow without any real account) ----------
 function demoPage(title, inner) {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -2196,6 +2408,29 @@ if (p.startsWith("/api/service/jobs")) {
           return sendJson(res, 200, { ok: true, ip: j.ip || null, proxy: publicOutboundProxy() });
         } catch (e) { return sendJson(res, 502, { error: e.message, proxy: publicOutboundProxy() }); }
       }
+      if (p === "/api/admin/flow-diagnostic" && req.method === "GET") {
+        if (!isAdmin) return sendJson(res, 403, { error: "Admin only" });
+        // ?slot=1|2|3 (default 1) ba ?appId=<id>; ?compare=1 dile
+        // no-cookie proxy + saved-session direct chain-o ashe;
+        // ?exitIp=0 dile ipify probe skip hoy. Cookie value ashe na.
+        const appId = url.searchParams.get("appId");
+        const slot = Math.min(3, Math.max(1, Number(url.searchParams.get("slot")) || 1));
+        const app = appId
+          ? db.apps.find((a) => a.id === appId)
+          : ensureFlowServers().find((a) => a.serverSlot === slot);
+        if (!app) return sendJson(res, 404, { error: "Flow server/app pawa jayni" });
+        if (!isFlowApp(app)) return sendJson(res, 400, { error: "Ei app Google Flow na" });
+        try {
+          const diag = await flowDiagnostic(app, {
+            compare: url.searchParams.get("compare") === "1",
+            exitIp: url.searchParams.get("exitIp") !== "0",
+          });
+          logEvent("flow-diagnostic", `Server ${app.serverSlot || "?"}: ${diag.verdict}`);
+          return sendJson(res, 200, diag);
+        } catch (e) {
+          return sendJson(res, 502, { ok: false, error: e.cause?.message || e.message });
+        }
+      }
       if (p === "/api/admin/credit-logs" && req.method === "GET") {
         if (!isAdmin) return sendJson(res, 403, { error: "Admin only" });
         return sendJson(res, 200, { logs: (db.creditTx || []).slice(0, 200) });
@@ -2582,4 +2817,5 @@ if (require.main === module) {
   });
 }
 module.exports = { jarCookieHeader, jarStoreSetCookie, sapisidAuthHeader, hostAllowed, FLOW_DOMAINS,
-  parseOutboundProxy, maskOutboundProxy, publicOutboundProxy, outboundFetch };
+  parseOutboundProxy, maskOutboundProxy, publicOutboundProxy, outboundFetch,
+  flowDiagnostic, diagChain, diagCookieSummary, sanitizeDiagUrl };
