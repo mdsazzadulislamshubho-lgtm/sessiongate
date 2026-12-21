@@ -438,23 +438,46 @@ function flowServerLoad(app) {
   for (const k of proxyJars.keys()) if (k.endsWith("|" + app.id)) n++;
   return n;
 }
+// Session thaklei Online, kintu "ready" mane cookie jothesto + keepalive
+// fresh — 9-cookie Server 2 Online dekhaleo worker/proxy-r jonno durbol,
+// tai pick/worker age ready server ney, durbol ta sudhu fallback.
+function flowServerReady(app) {
+  if (!app.sessionEnc) return false;
+  if ((app.cookieCount || 0) >= 20) return true;
+  const ka = app.lastKeepaliveAt ? Date.parse(app.lastKeepaliveAt) : 0;
+  return (app.cookieCount || 0) >= 12 && ka > Date.now() - 2 * 3600 * 1000;
+}
 function publicFlowServer(app, auth) {
   const selected = auth ? (db.userServer || {})[auth.username] : null;
+  const ka = app.lastKeepaliveAt ? Date.parse(app.lastKeepaliveAt) : 0;
   return { id: app.id, slot: app.serverSlot, name: `Server ${app.serverSlot}`,
-    connected: !!app.sessionEnc, cookieCount: app.cookieCount || 0,
+    connected: !!app.sessionEnc, ready: flowServerReady(app), cookieCount: app.cookieCount || 0,
     connectedAt: app.connectedAt, lastKeepaliveAt: app.lastKeepaliveAt || null,
+    keepaliveAgeSec: ka ? Math.max(0, Math.round((Date.now() - ka) / 1000)) : null,
+    lastKeepaliveError: app.lastKeepaliveError || null,
     activeUsers: flowServerLoad(app), model: "Lower Priority",
     status: !app.sessionEnc ? "offline" : flowServerLoad(app) >= 20 ? "busy" : "online",
-    selected: selected === app.serverSlot, proxyUrl: `/proxy/${app.id}/` };
+    selected: selected === app.serverSlot, proxyUrl: `/proxy/${app.id}/`,
+    // My browser = user-er nijer browser-e notun tab-e proxy Flow (smooth,
+    // stream na). Stream = server browser-er video stream (backup).
+    myBrowserUrl: `/proxy/${app.id}/`, streamAppId: app.id };
+}
+function sortFlowServers(list) {
+  return list.sort((a, b) =>
+    (flowServerReady(b) - flowServerReady(a)) ||
+    (flowServerLoad(a) - flowServerLoad(b)) ||
+    ((b.cookieCount || 0) - (a.cookieCount || 0)) ||
+    (a.serverSlot - b.serverSlot));
 }
 function pickFlowServer(auth) {
   const servers = ensureFlowServers();
   const wanted = (db.userServer || {})[auth.username];
   const chosen = servers.find((a) => a.serverSlot === wanted && a.sessionEnc);
-  if (chosen) return chosen;
-  const online = servers.filter((a) => a.sessionEnc)
-    .sort((a, b) => flowServerLoad(a) - flowServerLoad(b) || a.serverSlot - b.serverSlot);
-  return online[0] || null;
+  if (chosen && flowServerReady(chosen)) return chosen;
+  const online = sortFlowServers(servers.filter((a) => a.sessionEnc));
+  // User jeta select koreche seta durbol hole ready server-e pathao,
+  // ready na thakle select koratai (Online dekhano server-i khulbe).
+  return online.find((a) => flowServerReady(a)) || chosen || online[0] || null;
 }
 function clearProxyJars(appId) {
   for (const k of [...proxyJars.keys()]) if (k.endsWith("|" + appId)) proxyJars.delete(k);
@@ -1812,7 +1835,7 @@ function normalizeResolution(mode, r) {
 function jobView(job) {
   const v = { id: job.id, status: job.status, progress: job.status === "done" ? 100 : (job.progress || 0),
     stage: job.stage || job.status, results: job.results || [], error: job.error || null,
-    refunded: !!job.refunded, server: job.serverName || null, attempt: job.attempt || 0,
+    refunded: !!job.refunded, server: job.serverName || null, workerApp: job.workerApp || null, attempt: job.attempt || 0,
     mode: job.mode, count: job.count, model: job.model || null, aspect: job.aspect || null,
     duration: job.duration || null, resolution: job.resolution || null, submode: job.submode || null,
     createdAt: job.createdAt, updatedAt: job.updatedAt || job.createdAt };
@@ -1948,6 +1971,31 @@ async function findPromptBox(page, timeoutMs = 60000) {
   throw new Error("Flow prompt box pawa jayni (visible textarea/contenteditable nai) — page load/workspace check koro");
 }
 
+// Generated media server-e download kore website thekei serve koro —
+// Flow-er temporary URL expire holeo result thakbe. Download fail hole
+// original URL-i ferot (job fail na).
+const MEDIA_DIR = path.join(DATA_DIR, "media");
+async function rehostResults(job, urls) {
+  const out = [];
+  for (let i = 0; i < urls.length; i++) {
+    const src = urls[i];
+    try {
+      const dl = await outboundFetch(src, { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" } });
+      if (!dl.ok) throw new Error("HTTP " + dl.status);
+      const buf = Buffer.from(await dl.arrayBuffer());
+      if (buf.length < 1024) throw new Error("media khub chhoto");
+      const ct = dl.headers.get("content-type") || "";
+      const ext = /mp4|video/.test(ct) || /\.mp4/i.test(src) ? "mp4"
+        : /png/.test(ct) ? "png" : /webp/.test(ct) ? "webp" : "jpg";
+      fs.mkdirSync(MEDIA_DIR, { recursive: true });
+      const name = `${job.id}-${i}.${ext}`;
+      fs.writeFileSync(path.join(MEDIA_DIR, name), buf);
+      out.push(`/api/studio/media/${name}`);
+    } catch { out.push(src); }
+  }
+  return out;
+}
+
 async function executeFlowWorker(job, app) { // Flow/Reelovio UI worker: saved session browser
   setJobProgress(job, 8, "worker browser khulche");
   const br = await getBrowser();
@@ -1957,13 +2005,15 @@ async function executeFlowWorker(job, app) { // Flow/Reelovio UI worker: saved s
     setJobProgress(job, 12, "Flow khulche (saved session)");
     await page.goto(app.url || "https://flow.google.com/", { waitUntil: "domcontentloaded", timeout: 90000 });
     await page.waitForTimeout(6000);
-    if (/\/unavailable/.test(page.url()) || /don't have access to Flow/i.test(await page.evaluate(() => document.body.innerText).catch(() => ""))) {
+    const landingText = await page.evaluate(() => document.body.innerText).catch(() => "");
+    if (/\/unavailable/.test(page.url()) || /don't have access to Flow/i.test(landingText)) {
       const e = new Error("Flow access nai ei account/IP te (/unavailable) — session thik thakleo Google access dicche na");
-      e.nonRetryable = true; throw e;
+      e.nonRetryable = true; e.beforeGenerate = true; throw e;
     }
-    if (/__rv_login|accounts\.google\.com|\/signin/i.test(page.url())) {
+    if (/__rv_login|accounts\.google\.com|\/signin/i.test(page.url()) ||
+        (/\/about/.test(page.url()) && /create with google flow|sign in/i.test(landingText) && !/what should we create/i.test(landingText))) {
       const e = new Error("Reelovio/Flow session login nai — admin abar login kore session save koro");
-      e.nonRetryable = true; throw e;
+      e.nonRetryable = true; e.beforeGenerate = true; throw e;
     }
     setJobProgress(job, 20, "Flow workspace ready, new project");
     // New project (own project per job)
@@ -1973,10 +2023,15 @@ async function executeFlowWorker(job, app) { // Flow/Reelovio UI worker: saved s
     }
     await page.waitForTimeout(5000);
     setJobProgress(job, 28, "project ready");
-    const mediaList = () => page.evaluate(() =>
-      [...document.querySelectorAll("video,img,source,a[href]")].map((e) => e.currentSrc || e.src || e.href)
-        .filter((u) => u && /^https?:/.test(u) && !/icon|logo|avatar|emoji/i.test(u)));
-    const before = await mediaList();
+    // Media size shoho: chhoto thumbnail/icon result hisebe dhora hobe na.
+    const mediaList = async () => (await page.evaluate(() =>
+      [...document.querySelectorAll("video,img,source,a[href]")].map((e) => ({
+        u: e.currentSrc || e.src || e.href,
+        w: e.naturalWidth || e.videoWidth || e.clientWidth || 0,
+        h: e.naturalHeight || e.videoHeight || e.clientHeight || 0,
+      })).filter((m) => m.u && /^https?:/.test(m.u) && !/icon|logo|avatar|emoji/i.test(m.u)))
+      .catch(() => []));
+    const before = (await mediaList()).map((m) => m.u);
     // Reference images upload
     if (job.refs && job.refs.length) { setJobProgress(job, 32, "reference upload");
       const files = job.refs.map((r, i) => {
@@ -2052,18 +2107,26 @@ async function executeFlowWorker(job, app) { // Flow/Reelovio UI worker: saved s
       await page.waitForTimeout(600);
     }
     setJobProgress(job, 52, "prompt ready, generate");
-    // Generate
+    // Generate: button click, na hole Enter. Click-er por generating
+    // shuru na hole (prompt box-e text roye geche, % nai) ekbar Enter retry.
     let clicked = false;
     for (const t of [/^generate$/i, /generate/i, /^create$/i]) {
       const b = page.getByRole("button", { name: t }).last();
       if (await b.isVisible().catch(() => false)) { await b.click().catch(() => {}); clicked = true; break; }
     }
     if (!clicked) await page.keyboard.press("Enter");
+    job._generateClicked = true; // er por fail hole onno account-e auto-retry na (double generation)
     setJobProgress(job, 56, "generating");
     await page.waitForTimeout(4000);
+    const afterClick = await page.evaluate(() => document.body.innerText.slice(0, 4000)).catch(() => "");
+    if (!/generating|\d{1,3}\s*%|queue/i.test(afterClick)) {
+      await box.click().catch(() => {});
+      await page.keyboard.press("Enter").catch(() => {});
+      await page.waitForTimeout(3000);
+    }
     db.workerDebug = { at: new Date().toISOString(), url: page.url(),
       text: await page.evaluate(() => document.body.innerText.slice(0, 2000)).catch(() => ""),
-      media: await mediaList().catch(() => []) };
+      media: (await mediaList()).map((m) => m.u) };
     saveDb();
     const genStart = Date.now();
     const deadline = genStart + 10 * 60 * 1000;
@@ -2081,13 +2144,15 @@ async function executeFlowWorker(job, app) { // Flow/Reelovio UI worker: saved s
       const realPct = [...pageText.matchAll(/(\d{1,3})\s*%/g)].map((m) => Number(m[1])).filter((n) => n > 0 && n < 100);
       const timePct = 56 + Math.round(43 * (1 - Math.exp(-(Date.now() - genStart) / expectedMs)));
       setJobProgress(job, realPct.length ? Math.max(56, Math.min(99, Math.max(...realPct))) : timePct, "generating");
-      const fresh = (await mediaList()).filter((u) => !before.includes(u));
-      const wanted = job.mode === "video"
-        ? fresh.filter((u) => /\.mp4|video/i.test(u))
-        : fresh.filter((u) => !/\.mp4/i.test(u));
+      const fresh = (await mediaList()).filter((m) => !before.includes(m.u));
+      const wanted = (job.mode === "video"
+        ? fresh.filter((m) => /\.mp4|video/i.test(m.u))
+        : fresh.filter((m) => !/\.mp4/i.test(m.u) && (m.w >= 300 || m.h >= 300)))
+        .map((m) => m.u);
       if (wanted.length >= Math.min(job.count, 1)) {
-        job.results = wanted.slice(0, job.count);
-        setJobProgress(job, 99, "media ready, website e pathacche");
+        setJobProgress(job, 99, "media ready, download kore website e pathacche");
+        job.sourceResults = wanted.slice(0, job.count);
+        job.results = await rehostResults(job, job.sourceResults);
         return;
       }
     }
@@ -2117,10 +2182,30 @@ async function executeOnServer(job, server) {
   // Muse worker: our logged-in Muse account makes the media and sends it back.
   // Routing: age Reelovio session (user order), tarpor Google Flow, tarpor Muse.
   const reelovio = db.apps.find((a) => a.sessionEnc && (/reelovio/i.test(a.name) || /reelovio\.com/i.test(a.url || "")));
-  if (reelovio) return executeFlowWorker(job, reelovio);
-  const flowApp = db.apps.filter((a) => a.sessionEnc && (a.kind === "flow" || /flow\.google\.com/i.test(a.url || "")))
-    .sort((a, b) => (a.serverSlot || 99) - (b.serverSlot || 99))[0];
-  if (flowApp) return executeFlowWorker(job, flowApp);
+  // Candidate order: Reelovio (user order) → ready Flow Server 1/2/3
+  // (cookie beshi age) → durbol Online server. Generate click-er AGE
+  // fail hole (login/access/prompt box) porer candidate try hoy — ek
+  // account atke thakleo Online Server 1 diye video hobe. Generate
+  // click-er por fail hole retry na (double generation/credit bachate).
+  const flowApps = sortFlowServers(db.apps.filter((a) => a.sessionEnc &&
+    (a.kind === "flow" || /flow\.google\.com/i.test(a.url || ""))));
+  const candidates = [...(reelovio ? [reelovio] : []), ...flowApps]
+    .filter((a, i, arr) => arr.findIndex((x) => x.id === a.id) === i);
+  if (candidates.length) {
+    let lastErr = null;
+    for (const cand of candidates) {
+      job._generateClicked = false;
+      job.workerApp = cand.kind === "flow" ? `Server ${cand.serverSlot}` : cand.name;
+      try { return await executeFlowWorker(job, cand); }
+      catch (e) {
+        lastErr = e;
+        if (job._generateClicked) throw e;
+        logEvent("studio-job", `${job.workerApp} generate-er age fail (${e.message}) — porer server try`);
+        setJobProgress(job, Math.max(job.progress || 0, 10), "onno server try hocche");
+      }
+    }
+    throw lastErr;
+  }
   const app = db.apps.find((a) => /muse/i.test(a.name) && a.sessionEnc) ||
               db.apps.find((a) => a.sessionEnc);
   if (!app) { const e = new Error("Worker account connect kora nai — admin age login kore session save korbe"); e.nonRetryable = true; throw e; }
@@ -2180,29 +2265,48 @@ async function executeOnServer(job, server) {
 }
 
 // Cookie stable keepalive: connected server-er session refresh kore save rakhe.
-// Login page-e gele ba cookie kome gele purono session overwrite kore na.
+// Login/unavailable page-e gele ba cookie kome gele purono session overwrite
+// kore na, error card-e dekhay. Start-er 60s pore prothom run (deploy-er por
+// Server 1/2 Online + keepalive time fresh thake), tarpor proti 15 minute.
 const KEEPALIVE_MS = Number(process.env.KEEPALIVE_MS || 15 * 60 * 1000);
+let keepaliveRunning = false;
 async function keepaliveOnce() {
-  for (const app of db.apps.filter((a) => a.sessionEnc)) {
-    let ctx;
-    try {
-      const br = await getBrowser();
-      ctx = await makeContext(br, { storageState: decryptJSON(app.sessionEnc) });
-      const pg = await ctx.newPage();
-      await pg.goto(app.url, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
-      await pg.waitForTimeout(3000);
-      const state = await ctx.storageState();
-      const loggedOut = /accounts\.google\.com|\/login|signin/i.test(pg.url());
-      if (!loggedOut && state.cookies.length >= Math.max(1, (app.cookieCount || 0) - 2)) {
-        app.sessionEnc = encryptJSON(state);
-        app.cookieCount = state.cookies.length;
-        app.lastKeepaliveAt = new Date().toISOString();
+  if (keepaliveRunning) return;
+  keepaliveRunning = true;
+  try {
+    for (const app of db.apps.filter((a) => a.sessionEnc)) {
+      let ctx;
+      try {
+        const br = await getBrowser();
+        ctx = await makeContext(br, { storageState: decryptJSON(app.sessionEnc) });
+        const pg = await ctx.newPage();
+        await pg.goto(app.url, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
+        await pg.waitForTimeout(3000);
+        const state = await ctx.storageState();
+        const bodyText = await pg.evaluate(() => document.body.innerText.slice(0, 2000)).catch(() => "");
+        const loggedOut = /accounts\.google\.com|__rv_login|\/login|signin|\/unavailable/i.test(pg.url()) ||
+          /don't have access to Flow/i.test(bodyText);
+        if (!loggedOut && state.cookies.length >= Math.max(1, (app.cookieCount || 0) - 2)) {
+          app.sessionEnc = encryptJSON(state);
+          app.cookieCount = state.cookies.length;
+          app.lastKeepaliveAt = new Date().toISOString();
+          app.lastKeepaliveError = null;
+          clearProxyJars(app.id); // notun cookie diye proxy jar reseed hobe
+        } else {
+          app.lastKeepaliveError = loggedOut ? "session login/access nai" : "cookie kome geche, purono session rakha hoyeche";
+        }
         saveDb();
-      }
-    } catch {} finally { if (ctx) await ctx.close().catch(() => {}); }
-  }
+      } catch (e) {
+        app.lastKeepaliveError = String(e.message || e).slice(0, 160);
+        saveDb();
+      } finally { if (ctx) await ctx.close().catch(() => {}); }
+    }
+  } finally { keepaliveRunning = false; }
 }
-if (KEEPALIVE_MS > 0) setInterval(keepaliveOnce, KEEPALIVE_MS);
+if (KEEPALIVE_MS > 0) {
+  setTimeout(() => keepaliveOnce().catch(() => {}), 60 * 1000);
+  setInterval(keepaliveOnce, KEEPALIVE_MS);
+}
 
 // ---------- main server ----------
 const server = http.createServer(async (req, res) => {
@@ -2214,7 +2318,7 @@ const server = http.createServer(async (req, res) => {
 
     if (p === "/api/health") return sendJson(res, 200, { ok: true, liveSessions: liveSessions.size, maxSessions: MAX_SESSIONS,
         outboundProxy: (() => { const pr = publicOutboundProxy(); return { configured: pr.configured, protocol: pr.protocol || null }; })(),
-        flowServers: ensureFlowServers().map((a) => ({ slot: a.serverSlot, connected: !!a.sessionEnc, status: a.sessionEnc ? "online" : "offline" })) });
+        flowServers: ensureFlowServers().map((a) => ({ slot: a.serverSlot, connected: !!a.sessionEnc, ready: flowServerReady(a), cookieCount: a.cookieCount || 0, lastKeepaliveAt: a.lastKeepaliveAt || null, status: a.sessionEnc ? "online" : "offline" })) });
 
     if (p === "/api/my-project" && req.method === "POST") {
       const auth = authFromReq(req); if (!auth) return sendJson(res, 401, { error: "login" });
@@ -2421,20 +2525,46 @@ if (p.startsWith("/api/service/jobs")) {
         return sendJson(res, 200, { server: s });
       }
 
+      const mediaMatch = p.match(/^\/api\/studio\/media\/([A-Za-z0-9._-]+)$/);
+      if (mediaMatch && req.method === "GET") {
+        const file = path.join(MEDIA_DIR, path.basename(mediaMatch[1]));
+        if (!fs.existsSync(file)) return sendJson(res, 404, { error: "Media pawa jayni" });
+        const ext = path.extname(file).toLowerCase();
+        const type = ext === ".mp4" ? "video/mp4" : ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+        const stat = fs.statSync(file);
+        const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || "");
+        if (range && ext === ".mp4") { // video seek/play-er jonno range support
+          const start = range[1] ? Number(range[1]) : 0;
+          const end = range[2] ? Math.min(Number(range[2]), stat.size - 1) : stat.size - 1;
+          res.writeHead(206, { "content-type": type, "accept-ranges": "bytes",
+            "content-range": `bytes ${start}-${end}/${stat.size}`, "content-length": end - start + 1 });
+          return fs.createReadStream(file, { start, end }).pipe(res);
+        }
+        res.writeHead(200, { "content-type": type, "content-length": stat.size, "accept-ranges": "bytes" });
+        return fs.createReadStream(file).pipe(res);
+      }
       if (p === "/api/studio/upscale" && req.method === "GET") {
         const src = url.searchParams.get("url") || "";
         const scale = Math.min(4, Math.max(2, Number(url.searchParams.get("scale")) || 2));
-        if (!/^https?:\/\//.test(src)) return sendJson(res, 400, { error: "url dao" });
+        const localMedia = src.match(/^\/api\/studio\/media\/([A-Za-z0-9._-]+)$/);
+        if (!/^https?:\/\//.test(src) && !localMedia) return sendJson(res, 400, { error: "url dao" });
         const { spawn } = require("child_process");
         const isVideo = /\.mp4|video/i.test(src);
         // ffmpeg direct URL fetch korle outbound proxy bypass hoto (Railway
         // IP leak). Age outboundFetch diye namiye local file theke chalao.
-        let tmpFile;
+        // Rehost kora media hole server-er file-i direct use hoy.
+        let tmpFile, ownTmp = true;
         try {
-          const dl = await outboundFetch(src, { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" } });
-          if (!dl.ok) return sendJson(res, 502, { error: "Source download hoyni (" + dl.status + ")" });
-          tmpFile = path.join(os.tmpdir(), "sg-upscale-" + uid() + (isVideo ? ".mp4" : ".img"));
-          fs.writeFileSync(tmpFile, Buffer.from(await dl.arrayBuffer()));
+          if (localMedia) {
+            tmpFile = path.join(MEDIA_DIR, path.basename(localMedia[1]));
+            ownTmp = false;
+            if (!fs.existsSync(tmpFile)) return sendJson(res, 404, { error: "Media pawa jayni" });
+          } else {
+            const dl = await outboundFetch(src, { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" } });
+            if (!dl.ok) return sendJson(res, 502, { error: "Source download hoyni (" + dl.status + ")" });
+            tmpFile = path.join(os.tmpdir(), "sg-upscale-" + uid() + (isVideo ? ".mp4" : ".img"));
+            fs.writeFileSync(tmpFile, Buffer.from(await dl.arrayBuffer()));
+          }
         } catch (e) { return sendJson(res, 502, { error: "Source download hoyni: " + e.message }); }
         const vf = `scale=iw*${scale}:ih*${scale}:flags=lanczos,unsharp=5:5:0.6`;
         const args = isVideo
@@ -2444,7 +2574,7 @@ if (p.startsWith("/api/service/jobs")) {
           "content-disposition": `attachment; filename="upscaled-${scale}x.${isVideo ? "mp4" : "png"}"` });
         const ff = spawn("ffmpeg", args);
         ff.stdout.pipe(res); ff.stderr.on("data", () => {});
-        const cleanup = () => { try { fs.unlinkSync(tmpFile); } catch {} };
+        const cleanup = () => { if (ownTmp) try { fs.unlinkSync(tmpFile); } catch {} };
         ff.on("error", () => { cleanup(); try { res.end(); } catch {} });
         ff.on("close", cleanup);
         return;
@@ -2489,7 +2619,7 @@ if (p.startsWith("/api/service/jobs")) {
         const b = await readBody(req);
         const mode = b.mode === "connect" ? "connect" : "user";
         if (mode === "connect" && !isAdmin) return sendJson(res, 403, { error: "Connect mode shudhu admin" });
-        if (!isAdmin) {
+        if (!isAdmin && app.kind !== "flow") { // Flow Server 1/2/3 sob logged-in user-er
           const u = db.users.find((x) => x.id === auth.userId);
           if (!(u?.appIds || []).includes(app.id)) return sendJson(res, 403, { error: "Ei app e tomar access nai" });
         }
@@ -2947,7 +3077,7 @@ server.on("upgrade", (req, socket, head) => {
   const auth = authFromReq(req);
   const app = db.apps.find((a) => a.id === m[1]);
   if (!auth || !app || !app.sessionEnc) { socket.destroy(); return; }
-  if (auth.role !== "admin") {
+  if (auth.role !== "admin" && app.kind !== "flow") {
     const u = db.users.find((x) => x.id === auth.userId);
     if (!(u?.appIds || []).includes(app.id)) { socket.destroy(); return; }
   }
