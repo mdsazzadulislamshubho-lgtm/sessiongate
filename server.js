@@ -113,12 +113,25 @@ if (ENABLE_DEMO && !db.apps.some((a) => a.demo)) {
 // server-e alada account Connect ba Cookie import korbe; user login korlei
 // selected/least-loaded connected server-er Flow proxy open hoy.
 const FLOW_URL = process.env.FLOW_URL || "https://flow.google.com/";
-const FLOW_DOMAINS = "flow.google.com,labs.google,accounts.google.com,google.com";
+// Flow page nije flow.google.com-e thakleo tar JS API/media call jay
+// aisandbox-pa.googleapis.com (Labs API), storage.googleapis.com,
+// gstatic/googleusercontent-e. Client-side rw() sob cross-host call proxy
+// diye pathay, tai ei host gula allowed na thakle proxy 403 dito, Flow
+// app access-check fail kore /unavailable dekhaito (57 cookie thaka
+// sotteo). Suffix match hoy: googleapis.com dile sob subdomain cholbe.
+const FLOW_DOMAINS = "flow.google.com,labs.google,accounts.google.com,google.com,googleapis.com,gstatic.com,googleusercontent.com,googlevideo.com,ytimg.com,youtube.com,google-analytics.com,googletagmanager.com";
 function ensureFlowServers() {
   let changed = false;
   // Purono Google Flow app thakle setake Server 1 baniye nao (session thakbe).
   const legacy = db.apps.find((a) => !a.demo && !a.serverSlot && /flow\.google\.com/i.test(a.url || ""));
   if (legacy) { legacy.kind = "flow"; legacy.serverSlot = 1; legacy.name = legacy.name || "Google Flow — Server 1"; changed = true; }
+  // Age theke thaka Server 1/2/3-er allowedDomains-e notun Flow API host
+  // gula merge koro (session/app id thakbe, sudhu domain list barbe).
+  for (const a of db.apps.filter((x) => x.kind === "flow")) {
+    const have = new Set((a.allowedDomains || "").split(/[,\s]+/).filter(Boolean).map((d) => d.toLowerCase()));
+    for (const d of FLOW_DOMAINS.split(",")) if (!have.has(d)) { have.add(d); changed = true; }
+    a.allowedDomains = [...have].join(",");
+  }
   for (let slot = 1; slot <= 3; slot++) {
     if (!db.apps.some((a) => a.kind === "flow" && a.serverSlot === slot)) {
       db.apps.push({ id: uid(), name: `Google Flow — Server ${slot}`, url: FLOW_URL,
@@ -218,7 +231,15 @@ function allowedHosts(app) {
 }
 function hostAllowed(app, hostname) {
   const h = hostname.toLowerCase();
-  return allowedHosts(app).some((a) => h === a || h.endsWith("." + a));
+  if (allowedHosts(app).some((a) => h === a || h.endsWith("." + a))) return true;
+  // Flow app-er khetre stored allowedDomains purono holeo Flow-er API/media
+  // host gula allow koro (ensureFlowServers merge-er backup).
+  try {
+    if (app.kind === "flow" || new URL(app.url).hostname === "flow.google.com") {
+      return FLOW_DOMAINS.split(",").some((a) => h === a || h.endsWith("." + a));
+    }
+  } catch {}
+  return false;
 }
 
 // ---------- cookie import parsing ----------
@@ -262,6 +283,12 @@ function parseCookieImport(text, app) {
       domain: c.domain || appUrl.hostname, path: c.path || "/",
       secure: !!c.secure, httpOnly: !!c.httpOnly,
     };
+    // Host-only cookie (Domain attr chara) subdomain-e jabe na. Playwright
+    // storageState-e domain cookie ".google.com", host-only "flow.google.com"
+    // akare thake; Cookie-Editor alada hostOnly flag dey. Dui tai rakho,
+    // na hole host-only cookie bhul host-e giye session noshto korte pare.
+    if (typeof c.hostOnly === "boolean") out.hostOnly = c.hostOnly;
+    else if (c.domain) out.hostOnly = !String(c.domain).startsWith(".");
     const ss = normalizeSameSite(c.sameSite);
     if (ss) out.sameSite = ss;
     const exp = c.expires ?? c.expirationDate;
@@ -577,7 +604,10 @@ function proxyJar(app, username) {
       try {
         const state = decryptJSON(app.sessionEnc);
         for (const c of state.cookies || []) {
-          jar.cookies.set(`${c.name}|${c.domain}|${c.path || "/"}`, { ...c });
+          // Key-te domain normalize (.google.com == google.com), na hole
+          // Set-Cookie diye refresh hole purono+notun dui tai jar-e theke
+          // stale cookie age pathiye dito.
+          jar.cookies.set(`${c.name}|${cookieDomainOf(c)}|${c.path || "/"}`, { ...c });
         }
         jar.origins = state.origins || [];
       } catch { /* start empty */ }
@@ -586,19 +616,58 @@ function proxyJar(app, username) {
   }
   return jar;
 }
+function cookieDomainOf(c) { return (c.domain || "").replace(/^\./, "").toLowerCase(); }
+function cookieHostOnly(c) {
+  if (typeof c.hostOnly === "boolean") return c.hostOnly;
+  // storageState: ".google.com" = domain cookie, "flow.google.com" = host-only.
+  return !!c.domain && !String(c.domain).startsWith(".");
+}
 function jarCookieHeader(jar, targetUrl) {
   const now = Date.now() / 1000;
-  const pairs = [];
+  const host = targetUrl.hostname.toLowerCase();
+  const matched = [];
   for (const c of jar.cookies.values()) {
     if (c.expires && c.expires > 0 && c.expires < now) continue;
-    const dom = (c.domain || "").replace(/^\./, "").toLowerCase();
-    const host = targetUrl.hostname.toLowerCase();
-    if (dom && host !== dom && !host.endsWith("." + dom)) continue;
-    if (c.path && !targetUrl.pathname.startsWith(c.path)) continue;
+    const dom = cookieDomainOf(c);
+    if (dom) {
+      if (cookieHostOnly(c)) { if (host !== dom) continue; }
+      else if (host !== dom && !host.endsWith("." + dom)) continue;
+    }
+    // RFC6265 path-match: /foo cookie /foobar-e jabe na, /foo/bar-e jabe.
+    const cp = c.path || "/";
+    const rp = targetUrl.pathname || "/";
+    if (!(rp === cp || (rp.startsWith(cp) && (cp.endsWith("/") || rp[cp.length] === "/")))) continue;
     if (c.secure && targetUrl.protocol !== "https:") continue;
-    pairs.push(`${c.name}=${c.value}`);
+    matched.push(c);
   }
-  return pairs.join("; ");
+  // Browser order: lomba path age, tarpor specific domain age. Ek name-er
+  // ekadhik cookie (SID .google.com + SID flow.google.com) thakle server
+  // sadharonoto prothom ta ney, tai order matter kore.
+  matched.sort((a, b) =>
+    (b.path || "/").length - (a.path || "/").length ||
+    cookieDomainOf(b).length - cookieDomainOf(a).length);
+  return matched.map((c) => `${c.name}=${c.value}`).join("; ");
+}
+// Google web API (aisandbox-pa.googleapis.com ityadi) SAPISID cookie theke
+// banano SAPISIDHASH authorization chay. Asol browser-e page JS
+// document.cookie theke SAPISID pore hash banay, kintu proxy-te cookie
+// server-side thake, JS dekhte pay na — tai hash tao server-e baniye
+// header-e bosate hoy, cookie value user-er browser-e jay na.
+// origin hote hobe page-er origin (https://flow.google.com), API host na.
+function sapisidAuthHeader(jar, origin) {
+  const names = [["SAPISID", "SAPISIDHASH"], ["__Secure-3PAPISID", "SAPISID3PHASH"], ["__Secure-1PAPISID", "SAPISID1PHASH"]];
+  for (const [name, scheme] of names) {
+    for (const c of jar.cookies.values()) {
+      if (c.name !== name || !c.value) continue;
+      const dom = cookieDomainOf(c);
+      if (dom && dom !== "google.com" && !dom.endsWith(".google.com")) continue;
+      if (c.expires && c.expires > 0 && c.expires < Date.now() / 1000) continue;
+      const ts = Math.floor(Date.now() / 1000);
+      const hash = crypto.createHash("sha1").update(`${ts} ${c.value} ${origin}`).digest("hex");
+      return `${scheme} ${ts}_${hash}`;
+    }
+  }
+  return null;
 }
 function jarStoreSetCookie(jar, setCookie, targetUrl) {
   // One Set-Cookie string (fetch getSetCookie gives an array).
@@ -607,18 +676,29 @@ function jarStoreSetCookie(jar, setCookie, targetUrl) {
   const i = first.indexOf("=");
   if (i < 1) return;
   const cookie = {
-    name: first.slice(0, i), value: first.slice(i + 1),
-    domain: targetUrl.hostname, path: "/", secure: targetUrl.protocol === "https:", httpOnly: false,
+    name: first.slice(0, i).trim(), value: first.slice(i + 1).trim(),
+    domain: targetUrl.hostname, path: "/", secure: targetUrl.protocol === "https:",
+    httpOnly: false, hostOnly: true,
   };
   for (const attr of parts) {
-    const [k, v] = attr.split("=").map((s) => (s || "").trim());
+    const eq = attr.indexOf("=");
+    const k = (eq < 0 ? attr : attr.slice(0, eq)).trim();
+    const v = eq < 0 ? "" : attr.slice(eq + 1).trim();
     const lk = k.toLowerCase();
-    if (lk === "domain" && v) cookie.domain = v.replace(/^\./, "");
+    if (lk === "domain" && v) {
+      const dom = v.replace(/^\./, "").toLowerCase();
+      const host = targetUrl.hostname.toLowerCase();
+      // Onno domain-er cookie set kora jabe na (browser-o reject kore).
+      if (host !== dom && !host.endsWith("." + dom)) return;
+      cookie.domain = dom;
+      cookie.hostOnly = false;
+    }
     if (lk === "path" && v) cookie.path = v;
     if (lk === "secure") cookie.secure = true;
     if (lk === "httponly") cookie.httpOnly = true;
-    if (lk === "expires" && v) cookie.expires = Math.floor(new Date(v).getTime() / 1000);
-    if (lk === "max-age" && v) cookie.expires = Math.floor(Date.now() / 1000) + Number(v);
+    if (lk === "samesite" && v) cookie.sameSite = normalizeSameSite(v);
+    if (lk === "expires" && v) { const t = new Date(v).getTime(); if (!Number.isNaN(t)) cookie.expires = Math.floor(t / 1000); }
+    if (lk === "max-age" && v && !Number.isNaN(Number(v))) cookie.expires = Math.floor(Date.now() / 1000) + Number(v);
   }
   const key = `${cookie.name}|${cookie.domain}|${cookie.path}`;
   if (cookie.expires && cookie.expires < Date.now() / 1000) jar.cookies.delete(key);
@@ -754,8 +834,11 @@ var PREFIX=${JSON.stringify(prefix)},APPID=${JSON.stringify(app.id)},APPURL=${JS
 // workspace root-e pathiye dao (server-side redirect-er backup).
 try{if(SGFLOWWS&&/\\/about\\/?$/.test(location.pathname)&&location.pathname.indexOf("/proxy/")===0&&location.search.indexOf("__sg_ws")<0){
 location.replace("/proxy/"+APPID+"/?__sg_ws=1");}}catch(e){}
-try{var seed=${JSON.stringify(seed)};var flag="sg-seeded-"+APPID;
-if(seed.length&&!sessionStorage.getItem(flag)){seed.forEach(function(i){try{localStorage.setItem(i.name,i.value)}catch(e){}});sessionStorage.setItem(flag,"1");}}catch(e){}
+try{var seed=${JSON.stringify(seed)};
+// Prottek load-e seed bosao: age ekbar proxy khulle localStorage-e
+// logged-out state theke gele ekbar-er flag seta ar thik korto na.
+// Script head-e app JS-er age chole, tai app seed kora state-i pabe.
+seed.forEach(function(i){try{localStorage.setItem(i.name,i.value)}catch(e){}});}catch(e){}
 var OURL=window.URL;
 var RKEYS=["continue","redirect_uri","redirect","next","returnUrl","return_url","returnTo","return_to","callback","callbackUrl","callback_url"];
 function badRedir(v){if(!v)return false;v=String(v);
@@ -939,16 +1022,37 @@ async function handleProxy(req, res, url) {
   const headers = {};
   for (const [k, v] of Object.entries(req.headers)) {
     if (["host", "cookie", "connection", "content-length", "accept-encoding", "forwarded", "via", "x-real-ip"].includes(k)) continue;
-    if (k.startsWith("x-forwarded-") || k.startsWith("cf-") || k.startsWith("sec-fetch-") || k.startsWith("sec-ch-")) continue;
+    if (k.startsWith("x-forwarded-") || k.startsWith("cf-") || k.startsWith("sec-fetch-")) continue;
+    // sec-ch-ua* forward koro: user-er UA-i forward hocche, client hints
+    // kete dile UA Chrome bolleo hints nai — mismatch bot signal.
     headers[k] = v;
   }
-  if (!["GET","HEAD"].includes(req.method)) headers["origin"] = targetOrigin; else delete headers["origin"];
+  if (!headers["user-agent"]) {
+    headers["user-agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    headers["sec-ch-ua"] = '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"';
+    headers["sec-ch-ua-mobile"] = "?0";
+    headers["sec-ch-ua-platform"] = '"Windows"';
+  }
+  if (!headers["accept-language"]) headers["accept-language"] = "en-US,en;q=0.9";
+  // Page-er asol origin (API host na): googleapis call-eo Origin hobe
+  // https://flow.google.com, SAPISIDHASH-o ei origin diyei verify hoy.
+  const pageOrigin = flowConnected ? "https://flow.google.com" : appUrl.origin;
+  const fetchMode = req.headers["sec-fetch-mode"] || "cors";
+  // XHR/fetch (GET holeo) Origin pathay asol browser-e; age GET-e origin
+  // muche deya hoto bole Google API access-check fail korto. Navigation
+  // GET-e origin thake na.
+  if (!["GET", "HEAD"].includes(req.method) || fetchMode !== "navigate") headers["origin"] = pageOrigin;
+  else delete headers["origin"];
   try { const ref = req.headers.referer ? new URL(req.headers.referer) : null;
     const rm = ref && ref.pathname.match(new RegExp("^/proxy/"+app.id+"(?:/@([^/]+))?(/.*)?$"));
-    headers["referer"] = rm ? sanitizeRedirectParams(new URL(`${appUrl.protocol}//${rm[1]||appUrl.hostname}${rm[2]||"/"}${ref.search}`), app).toString() : targetOrigin + "/";
-  } catch { headers["referer"] = targetOrigin + "/"; }
-  headers["sec-fetch-site"] = "same-origin"; headers["sec-fetch-mode"] = req.headers["sec-fetch-mode"] || "cors";
+    headers["referer"] = rm ? sanitizeRedirectParams(new URL(`${appUrl.protocol}//${rm[1]||appUrl.hostname}${rm[2]||"/"}${ref.search}`), app).toString() : pageOrigin + "/";
+  } catch { headers["referer"] = pageOrigin + "/"; }
+  const registrable = (h) => h.split(".").slice(-2).join(".");
+  headers["sec-fetch-site"] = targetHost === appUrl.hostname ? "same-origin"
+    : registrable(targetHost) === registrable(appUrl.hostname) ? "same-site" : "cross-site";
+  headers["sec-fetch-mode"] = fetchMode;
   headers["sec-fetch-dest"] = req.headers["sec-fetch-dest"] || "empty";
+  if (req.headers["sec-fetch-user"]) headers["sec-fetch-user"] = req.headers["sec-fetch-user"];
   let body;
   if (!["GET", "HEAD"].includes(req.method)) {
     body = await new Promise((resolve) => {
@@ -970,7 +1074,18 @@ async function handleProxy(req, res, url) {
     }
   }
   async function fetchUpstream(tgt) {
-    headers["cookie"] = jarCookieHeader(jar, tgt);
+    const cookieHeader = jarCookieHeader(jar, tgt);
+    if (cookieHeader) headers["cookie"] = cookieHeader; else delete headers["cookie"];
+    // Google API host-e SAPISIDHASH authorization server-side bosao
+    // (page JS cookie dekhte pay na bole nije banate pare na).
+    if (isFlowApp(app) && !headers["authorization"] &&
+        /(^|\.)(googleapis\.com|labs\.google|google\.com)$/.test(tgt.hostname)) {
+      const auth = sapisidAuthHeader(jar, pageOrigin);
+      if (auth) headers["authorization"] = auth;
+      if (/(^|\.)googleapis\.com$/.test(tgt.hostname) && !headers["x-goog-authuser"]) {
+        headers["x-goog-authuser"] = "0";
+      }
+    }
     const up = await fetch(tgt, { method: req.method, headers, body, redirect: "manual" });
     for (const sc of up.headers.getSetCookie ? up.headers.getSetCookie() : []) {
       jarStoreSetCookie(jar, sc, tgt);
@@ -2052,8 +2167,14 @@ server.on("upgrade", (req, socket, head) => {
   const jar = proxyJar(app, auth.username);
   const { WebSocket: WsClient } = require("ws");
   const protocols = (req.headers["sec-websocket-protocol"] || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const wsCookie = jarCookieHeader(jar, new URL(rest, targetOrigin));
   const upstream = new WsClient(target.toString(), protocols.length ? protocols : undefined, {
-    headers: { cookie: jarCookieHeader(jar, new URL(rest, targetOrigin)), origin: targetOrigin },
+    headers: {
+      ...(wsCookie ? { cookie: wsCookie } : {}),
+      origin: isFlowApp(app) ? "https://flow.google.com" : appUrl.origin,
+      "user-agent": req.headers["user-agent"] || "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      "accept-language": req.headers["accept-language"] || "en-US,en;q=0.9",
+    },
   });
   const proxyWss = new WebSocketServer({ noServer: true });
   proxyWss.handleUpgrade(req, socket, head, (client) => {
@@ -2070,7 +2191,10 @@ server.on("upgrade", (req, socket, head) => {
   });
 });
 
-server.listen(PORT, HOST, () => {
-  console.log(`SessionGate running on http://localhost:${PORT}`);
-  if (!db.admin) console.log("First run: open the site and create the admin account.");
-});
+if (require.main === module) {
+  server.listen(PORT, HOST, () => {
+    console.log(`SessionGate running on http://localhost:${PORT}`);
+    if (!db.admin) console.log("First run: open the site and create the admin account.");
+  });
+}
+module.exports = { jarCookieHeader, jarStoreSetCookie, sapisidAuthHeader, hostAllowed, FLOW_DOMAINS };
