@@ -1910,6 +1910,44 @@ async function runStudioJob(job) {
 
 
 
+// Visible prompt box khuje ber kore. g-recaptcha-response hidden textarea
+// kokhonoi na — age generic `textarea` selector .last() diye otai dhore
+// 60s visible-wait timeout khaito. Candidate score: placeholder/aria-label
+// e prompt-jatio word > contenteditable > boro/nicher box.
+async function findPromptBox(page, timeoutMs = 60000) {
+  const SEL = 'textarea:not(.g-recaptcha-response):not([name="g-recaptcha-response"]):not([id^="g-recaptcha"]), [contenteditable="true"], [role="textbox"]';
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const cands = page.locator(SEL);
+    const n = await cands.count().catch(() => 0);
+    let best = null, bestScore = -1;
+    for (let i = 0; i < n; i++) {
+      const el = cands.nth(i);
+      const info = await el.evaluate((e) => {
+        const r = e.getBoundingClientRect();
+        const cs = getComputedStyle(e);
+        return {
+          w: r.width, h: r.height, y: r.top,
+          hidden: cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) === 0,
+          disabled: !!e.disabled || e.getAttribute("aria-disabled") === "true",
+          recaptcha: /g-recaptcha/i.test(`${e.className || ""} ${e.id || ""} ${e.name || ""}`),
+          text: `${e.placeholder || ""} ${e.getAttribute("aria-label") || ""} ${e.getAttribute("data-placeholder") || ""}`,
+          editable: e.isContentEditable || e.tagName === "TEXTAREA",
+        };
+      }).catch(() => null);
+      if (!info || info.hidden || info.disabled || info.recaptcha || !info.editable) continue;
+      if (info.w < 80 || info.h < 16) continue; // chhoto/hidden box na
+      if (!(await el.isVisible().catch(() => false))) continue;
+      let score = Math.min(info.w, 900) / 10 + Math.max(0, info.y) / 50;
+      if (/prompt|describe|create|what should|message|type/i.test(info.text)) score += 500;
+      if (score > bestScore) { bestScore = score; best = el; }
+    }
+    if (best) return best;
+    await page.waitForTimeout(1000);
+  }
+  throw new Error("Flow prompt box pawa jayni (visible textarea/contenteditable nai) — page load/workspace check koro");
+}
+
 async function executeFlowWorker(job, app) { // Flow/Reelovio UI worker: saved session browser
   setJobProgress(job, 8, "worker browser khulche");
   const br = await getBrowser();
@@ -2003,8 +2041,7 @@ async function executeFlowWorker(job, app) { // Flow/Reelovio UI worker: saved s
     setJobProgress(job, 46, "settings done, prompt dicche");
     await clickText(new RegExp(`^x${job.count}$`, "i"));
     // Prompt
-    const box = page.locator('textarea[placeholder*="prompt" i], textarea[placeholder*="describe" i], textarea, [contenteditable="true"]').last();
-    await box.waitFor({ state: "visible", timeout: 60000 });
+    const box = await findPromptBox(page, 60000); // visible Flow prompt, g-recaptcha hidden textarea bad
     await box.click();
     const finalPrompt = job.prompt; // direct form, no sajano
     await box.fill(finalPrompt).catch(async () => { await page.keyboard.type(finalPrompt); });
@@ -2096,8 +2133,7 @@ async function executeOnServer(job, server) {
       if (await el.isVisible().catch(() => false)) { await el.click().catch(() => {}); break; }
     }
     await page.waitForTimeout(3000);
-    const box = page.locator('textarea[placeholder*="Message" i], [contenteditable="true"][data-placeholder*="Message" i], textarea, [contenteditable="true"]').last();
-    await box.waitFor({ state: "visible", timeout: 60000 });
+    const box = await findPromptBox(page, 60000); // visible chat box, hidden textarea bad
     const mediaList = () => page.evaluate(() =>
       [...document.querySelectorAll("video,img")].map((e) => ({
         src: e.currentSrc || e.src,
