@@ -130,6 +130,15 @@ async function selectServer(slot, open){
     await loadApps(); renderHome();
   }catch(e){ toast(e.message); }
 }
+// My browser: Flow user-er nijer browser-e notun tab-e khule (proxy, smooth).
+// Stream Open server browser-er video, Flow Open ei tab-ei proxy.
+async function openFlowMyBrowser(slot){
+  const win=window.open('about:blank','_blank');
+  try{ const d=await post('/api/flow/select',{slot});
+    const url=d.server?.myBrowserUrl||d.proxyUrl;
+    if(win) win.location.href=url; else location.href=url;
+  }catch(e){ if(win) win.close(); toast(e.message); }
+}
 function flowServersHtml(isAdmin){
   if(!flowServers.length) return '';
   return `<div class="card" style="margin-top:6px">
@@ -142,14 +151,25 @@ function flowServersHtml(isAdmin){
       <h3>Server ${sv.slot} ${sv.selected?'✅':''}</h3>
       <div class="url">Lower Priority · ${sv.activeUsers} user online</div>
       <span class="badge ${sv.connected?'on':'off'}">${sv.connected?'● Online — Flow ready':'○ Offline — session nai'}</span>
-      ${isAdmin?`<div class="muted" style="font-size:12px">${sv.cookieCount} cookies${sv.lastKeepaliveAt?' · keepalive '+new Date(sv.lastKeepaliveAt).toLocaleString():''}</div>`:''}
+      ${isAdmin?`<div class="muted" style="font-size:12px">${sv.cookieCount} cookies${sv.lastKeepaliveAt?' · keepalive '+new Date(sv.lastKeepaliveAt).toLocaleString():''}${sv.lastKeepaliveError?' · <span style="color:#ff8a8a">keepalive: '+esc(sv.lastKeepaliveError)+'</span>':''}</div>`:''}
       <div class="row" style="margin-top:12px">
         <button ${sv.connected?'':'disabled style="opacity:.45"'} onclick="selectServer(${sv.slot},true)">⚡ Flow Open</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="teal" ${sv.connected?'':'disabled style="opacity:.45"'} onclick="openFlowMyBrowser(${sv.slot})">🌐 Flow Open (My browser)</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="ghost" ${sv.connected?'':'disabled style="opacity:.45"'} onclick="openApp('${sv.id}','user')">▶ Stream Open</button>
         <button class="ghost small" onclick="selectServer(${sv.slot},false)">Select</button>
-        ${isAdmin?`<button class="teal small" onclick="openApp('${sv.id}','connect')">🔐 Connect</button>
+      </div>
+      ${isAdmin?`<div class="row" style="margin-top:8px">
+        <button class="teal small" onclick="openApp('${sv.id}','connect')">🔐 Connect</button>
         <button class="ghost small" onclick="importCookies('${sv.id}')">🍪 Cookie import</button>
-        <button class="ghost small" onclick="testApp('${sv.id}')">Test</button>`:''}
-      </div></div>`;}).join('')}
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="ghost small" onclick="testApp('${sv.id}')">Test</button>
+      </div>`:''}
+      </div>`;}).join('')}
     </div></div>`;
 }
 
