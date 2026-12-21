@@ -759,25 +759,33 @@
                   <svg class="w-3.5 h-3.5 fill-current text-neutral-300" viewBox="0 0 20 20"><path d="M5.5 7.5l4.5 4.5 4.5-4.5h-9z"/></svg>
                 </button>
                 <div id="video-model-menu" class="hidden absolute left-0 right-0 mt-1 rounded-xl bg-[#222225] border border-white/10 shadow-2xl py-1 z-50">
-                  <button type="button" data-vmodel="Lower Priority" class="w-full text-left px-3.5 py-2 text-[12.5px] text-white hover:bg-white/10 cursor-pointer flex items-center justify-between"><span>Lower Priority</span><span>✓</span></button>
+                  <button type="button" data-vmodel="Lower Priority" class="w-full text-left px-3.5 py-2 text-[12.5px] text-white hover:bg-white/10 cursor-pointer">Veo 3.1 - Lite [Lower Priority]</button>
+                  <button type="button" data-vmodel="Omni 1.2 Flash" class="w-full text-left px-3.5 py-2 text-[12.5px] text-neutral-300 hover:bg-white/10 cursor-pointer">Omni 1.2 Flash</button>
+                  <button type="button" data-vmodel="Veo 3.1 Fast" class="w-full text-left px-3.5 py-2 text-[12.5px] text-neutral-300 hover:bg-white/10 cursor-pointer">Veo 3.1 Fast</button>
+                  <button type="button" data-vmodel="Veo 3.1 Quality" class="w-full text-left px-3.5 py-2 text-[12.5px] text-neutral-300 hover:bg-white/10 cursor-pointer">Veo 3.1 Quality</button>
                 </div>
               </div>
 
               <div id="omni-extra-controls" class="space-y-2.5">
-                <div class="grid grid-cols-2 gap-1 p-1 rounded-[14px] bg-[#222224]">
+                <div class="grid grid-cols-3 gap-1 p-1 rounded-[14px] bg-[#222224]">
                   <button type="button" data-vres="360p" class="h-[34px] rounded-[10px] text-[12.5px] font-medium text-neutral-300 hover:text-white flex items-center justify-center gap-1 transition cursor-pointer">
                     <span>360p</span>
                     <span class="text-[11px] text-neutral-400" title="Faster preview quality">ⓘ</span>
                   </button>
                   <button type="button" data-vres="720p" class="h-[34px] rounded-[10px] text-[12.5px] font-medium bg-[#3a3a3e] text-white transition cursor-pointer">720p</button>
+                  <button type="button" data-vres="1080p" class="h-[34px] rounded-[10px] text-[12.5px] font-medium text-neutral-300 hover:text-white transition cursor-pointer">1080p</button>
                 </div>
 
                 <div class="px-1">
                   <div class="flex items-center justify-between text-[12.5px] mb-2">
                     <span class="text-neutral-300">Length</span>
-                    <span id="video-length-label" class="font-semibold text-white">9 Sec</span>
+                    <span id="video-length-label" class="font-semibold text-white">8 Sec</span>
                   </div>
-                  <input id="video-length-slider" type="range" min="5" max="15" value="9" class="flow-slider" />
+                  <div class="grid grid-cols-3 gap-1 p-1 rounded-[14px] bg-[#222224]">
+                    <button type="button" data-vdur="4" class="h-[34px] rounded-[10px] text-[12.5px] font-medium text-neutral-300 hover:text-white transition cursor-pointer">4s</button>
+                    <button type="button" data-vdur="6" class="h-[34px] rounded-[10px] text-[12.5px] font-medium text-neutral-300 hover:text-white transition cursor-pointer">6s</button>
+                    <button type="button" data-vdur="8" class="h-[34px] rounded-[10px] text-[12.5px] font-medium bg-[#3a3a3e] text-white transition cursor-pointer">8s</button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -803,8 +811,16 @@
                 </button>
                 <div id="image-model-menu" class="hidden absolute left-0 right-0 mt-1 rounded-xl bg-[#222225] border border-white/10 shadow-2xl py-1 z-50">
                   <button type="button" data-imodel="Nano Banana 3" class="w-full text-left px-3.5 py-2 text-[12.5px] text-white hover:bg-white/10 cursor-pointer">🍌 Nano Banana 3</button>
+                  <button type="button" data-imodel="Nano Banana 2.1" class="w-full text-left px-3.5 py-2 text-[12.5px] text-neutral-300 hover:bg-white/10 cursor-pointer">🍌 Nano Banana 2.1</button>
+                  <button type="button" data-imodel="Imagen 4" class="w-full text-left px-3.5 py-2 text-[12.5px] text-neutral-300 hover:bg-white/10 cursor-pointer">Imagen 4</button>
                 </div>
               </div>
+            </div>
+
+            <div id="image-res-controls" class="hidden grid grid-cols-3 gap-1 p-1 rounded-[14px] bg-[#222224] mt-2.5">
+              <button type="button" data-ires="1K" class="h-[34px] rounded-[10px] text-[12.5px] font-medium text-neutral-300 hover:text-white transition cursor-pointer">1K</button>
+              <button type="button" data-ires="2K" class="h-[34px] rounded-[10px] text-[12.5px] font-medium bg-[#3a3a3e] text-white transition cursor-pointer">2K</button>
+              <button type="button" data-ires="4K" class="h-[34px] rounded-[10px] text-[12.5px] font-medium text-neutral-300 hover:text-white transition cursor-pointer">4K</button>
             </div>
 
             <div class="grid grid-cols-4 gap-1 p-1 rounded-[14px] bg-[#222224] mt-2.5">
@@ -840,7 +856,7 @@
 
             <div class="flex items-center justify-between sm:justify-end gap-2 shrink-0">
               <button id="btn-settings-pill" type="button" class="h-[34px] px-3 rounded-full bg-[#232325] hover:bg-[#2f2f33] border border-white/[0.07] flex items-center gap-1.5 text-[12px] font-medium text-neutral-200 transition cursor-pointer">
-                <span id="pill-summary-text">Video · 720p · 9s</span>
+                <span id="pill-summary-text">Video · 720p · 8s</span>
                 <span id="pill-aspect-icon" class="w-2 h-3 border-[1.4px] border-neutral-300 rounded-[1.5px] inline-block mx-0.5"></span>
                 <span id="pill-count-text">x1</span>
               </button>
@@ -1039,9 +1055,10 @@
           videoAspect: '9:16',
           videoModel: 'Lower Priority',
           videoRes: '720p',
-          videoLength: 9,
+          videoLength: 8,
           imageAspect: '9:16',
           imageModel: 'Nano Banana 3',
+          imageRes: '2K',
           count: 1
         };
       }
@@ -1062,12 +1079,12 @@
         { title: 'Short Film Teaser', desc: 'Atmospheric 16:9 widescreen film shot with consistent lighting', prompt: 'Anamorphic 16:9 short film opening scene in neon rain, shallow depth of field', mode: 'video', badge: 'Video · 16:9' },
         { title: 'Editorial Moodboard', desc: '4-up visual direction board powered by Nano Banana 3', prompt: 'High-fashion editorial photography moodboard, soft daylight, minimalist architectural backdrop', mode: 'image', badge: 'Nano Banana 3' },
         { title: 'Character Turnaround', desc: 'Consistent hero character sheet ready for Scenes', prompt: 'Full-body studio character portrait, clean rim lighting, cinematic wardrobe details', mode: 'image', badge: 'Characters' },
-        { title: 'Social Reel Hook', desc: 'Fast 9-second vertical hook with dynamic motion', prompt: 'Dynamic vertical 9s motion hook, sleek typography transition, crisp studio lighting', mode: 'video', badge: '9s Reel' },
+        { title: 'Social Reel Hook', desc: 'Fast 8-second vertical hook with dynamic motion', prompt: 'Dynamic vertical 8s motion hook, sleek typography transition, crisp studio lighting', mode: 'video', badge: '8s Reel' },
         { title: 'SVG & Layer Poster', desc: 'Layered graphic design layout inside Flow Tools', prompt: 'Bold Swiss editorial poster with geometric vector layers and vibrant contrast', mode: 'image', badge: 'Flow Tools' }
       ];
 
       const ACADEMY_GUIDES = [
-        { title: 'Mastering Lower Priority', duration: '4 min read', tag: 'Video', desc: 'Control 5–15s pacing, camera motion, and character continuity across shots.', tip: 'Use Ingredients mode when combining a saved Character with a reference environment.' },
+        { title: 'Mastering Lower Priority', duration: '4 min read', tag: 'Video', desc: 'Control 4/6/8s pacing, camera motion, and character continuity across shots.', tip: 'Use Ingredients mode when combining a saved Character with a reference environment.' },
         { title: 'Nano Banana 3 Image Direction', duration: '3 min read', tag: 'Images', desc: 'Craft crisp lighting, lens focal lengths, and cohesive brand palettes at 0 credits.', tip: 'Generate 4 variations (x4) first, then attach your favorite to a video prompt.' },
         { title: 'Image Editor & Inpainting', duration: '5 min read', tag: 'Tools', desc: 'Refine framing, swap props, and polish details without regenerating from scratch.', tip: 'Open Flow Tools from the left sidebar to launch the interactive Image Editor.' },
         { title: 'Layers & SVGs in Flow Tools', duration: '4 min read', tag: 'Tools', desc: 'Combine generated stills with editable vector badges, titles, and layout layers.', tip: 'Export clean layered compositions directly into your project Library.' },
@@ -1216,7 +1233,6 @@
       const popoverImageControls = document.getElementById('popover-image-controls');
       const videoModelLabel = document.getElementById('video-model-label');
       const videoModelMenu = document.getElementById('video-model-menu');
-      const videoLengthSlider = document.getElementById('video-length-slider');
       const videoLengthLabel = document.getElementById('video-length-label');
       const imageAspectLabel = document.getElementById('image-aspect-label');
       const imageAspectMenu = document.getElementById('image-aspect-menu');
@@ -2011,8 +2027,8 @@
             category: isVideo ? 'video' : 'image',
             source: 'generated',
             prompt: rawPrompt,
-            model: isVideo ? 'Lower Priority' : g.imageModel,
-            meta: isVideo ? `${g.videoRes} · ${g.videoLength}s` : g.imageModel,
+            model: isVideo ? g.videoModel : g.imageModel,
+            meta: isVideo ? `${g.videoRes} · ${g.videoLength}s` : `${g.imageModel} · ${g.imageRes || '2K'}`,
             aspect,
             thumb: null,
             createdAt: new Date().toISOString(),
@@ -2047,7 +2063,7 @@
         setPct(1, 'queued — worker browser khulche');
         (async () => {
           try {
-            const r = await fetch('/api/studio/jobs', {method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({prompt: rawPrompt, mode: isVideo?'video':'image', submode: g.videoSubmode, aspect, model: isVideo?'Lower Priority':g.imageModel, resolution: g.videoRes, duration: g.videoLength, count, refs: window.__sgRefs||[]})});
+            const r = await fetch('/api/studio/jobs', {method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({prompt: rawPrompt, mode: isVideo?'video':'image', submode: g.videoSubmode, aspect, model: isVideo?g.videoModel:g.imageModel, resolution: isVideo?g.videoRes:(g.imageRes||'2K'), duration: isVideo?g.videoLength:null, count, refs: window.__sgRefs||[]})});
             const d = await r.json().catch(() => ({}));
             if (!r.ok) throw new Error(d.error || 'Generation failed');
             const jobId = (d.job && d.job.id) || d.id;
@@ -2152,9 +2168,22 @@
           b.classList.toggle('text-neutral-300', !active);
         });
 
-        g.videoModel = 'Lower Priority'; videoModelLabel.textContent = g.videoModel;
-        videoLengthSlider.value = String(g.videoLength || 9);
-        videoLengthLabel.textContent = `${g.videoLength || 9} Sec`;
+        if (!['Lower Priority','Omni 1.2 Flash','Veo 3.1 Fast','Veo 3.1 Quality'].includes(g.videoModel)) g.videoModel = 'Lower Priority';
+        if (!['Nano Banana 3','Nano Banana 2.1','Imagen 4'].includes(g.imageModel)) g.imageModel = 'Nano Banana 3';
+        g.videoLength = [4,6,8].reduce((a,b)=>Math.abs(b-(Number(g.videoLength)||8))<Math.abs(a-(Number(g.videoLength)||8))?b:a);
+        if (!['1K','2K','4K'].includes(g.imageRes)) g.imageRes = '2K';
+        videoModelLabel.textContent = g.videoModel === 'Lower Priority' ? 'Veo 3.1 - Lite [Lower Priority]' : g.videoModel;
+        videoLengthLabel.textContent = `${g.videoLength} Sec`;
+        settingsPopover.querySelectorAll('[data-vdur]').forEach((b) => {
+          const active = Number(b.getAttribute('data-vdur')) === g.videoLength;
+          b.classList.toggle('bg-[#3a3a3e]', active); b.classList.toggle('text-white', active); b.classList.toggle('text-neutral-300', !active);
+        });
+        settingsPopover.querySelectorAll('[data-ires]').forEach((b) => {
+          const active = b.getAttribute('data-ires') === g.imageRes;
+          b.classList.toggle('bg-[#3a3a3e]', active); b.classList.toggle('text-white', active); b.classList.toggle('text-neutral-300', !active);
+        });
+        document.getElementById('image-res-controls').classList.toggle('hidden', g.mode !== 'image');
+        document.getElementById('image-res-controls').classList.toggle('grid', g.mode === 'image');
         imageAspectLabel.textContent = g.imageAspect;
         imageModelLabel.textContent = g.imageModel.includes('Nano') ? `🍌 ${g.imageModel}` : g.imageModel;
 
@@ -2743,9 +2772,17 @@
           p.gen.count = Number(b.getAttribute('data-count')); saveState(); renderSettingsUI();
         });
       });
-      videoLengthSlider.addEventListener('input', () => {
-        const p = getActiveProject(); if (!p) return;
-        p.gen.videoLength = Number(videoLengthSlider.value); saveState(); renderSettingsUI();
+      settingsPopover.querySelectorAll('[data-vdur]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const p = getActiveProject(); if (!p) return;
+          p.gen.videoLength = Number(b.getAttribute('data-vdur')); saveState(); renderSettingsUI();
+        });
+      });
+      settingsPopover.querySelectorAll('[data-ires]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const p = getActiveProject(); if (!p) return;
+          p.gen.imageRes = b.getAttribute('data-ires'); saveState(); renderSettingsUI();
+        });
       });
 
       document.getElementById('btn-video-model').addEventListener('click', () => videoModelMenu.classList.toggle('hidden'));
@@ -2810,7 +2847,7 @@
             <div class="text-[28px] font-semibold text-white mt-0.5 tracking-tight">${formatted} <span class="text-[14px] font-normal text-neutral-400">credits</span></div>
             <div class="text-[12px] text-neutral-400 mt-1">Credits refresh daily at 6:30 PM · ${escapeHTML(state.activeAccount.plan)}</div>
           </div>
-          <p class="text-[12.5px] text-neutral-300">Lower Priority 720p uses 3 credits/sec (27 credits for 9s). Nano Banana 3 image generations use 0 credits.</p>
+          <p class="text-[12.5px] text-neutral-300">Lower Priority 720p uses 3 credits/sec (24 credits for 8s). Nano Banana 3 image generations use 0 credits.</p>
         `, [
           {
             label: 'Refill to 45,000',
