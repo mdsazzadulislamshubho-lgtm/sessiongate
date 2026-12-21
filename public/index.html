@@ -169,6 +169,18 @@ function renderHome(){
     ? 'Website add koro → ekbar login kore session save koro (ba cookie import koro) → user account baniye access dao. User ra extension charai, password/cookie na dekhei logged-in site use korbe.'
     : 'Jekono app-e click koro — সরাসরি logged-in obosthay khulbe. Kono extension, password ba cookie lagbe na.'}</p>
   ${flowServersHtml(isAdmin)}
+  ${isAdmin ? `<div class="card" style="margin-top:6px">
+    <h3 style="margin-top:0">🌍 Outbound Proxy (exit IP)</h3>
+    <p class="sub" style="margin-top:0">Proxy dile Flow/proxy/browser sob traffic oi IP diye jabe. Format: <b>http://user:pass@host:port</b> ba <b>socks5://user:pass@host:port</b>. Password encrypted save hoy, ekhane masked dekhay.</p>
+    <div class="muted" id="proxyCurrent" style="font-size:13px;margin-bottom:8px">Loading…</div>
+    <div class="row" style="align-items:flex-end">
+      <div style="flex:2;min-width:260px"><label>Proxy URL</label><input id="proxyUrl" type="password" autocomplete="off" placeholder="http://user:pass@1.2.3.4:8080"></div>
+      <button onclick="saveProxy()">Save koro</button>
+      <button class="ghost small" onclick="testProxy()">IP Test</button>
+      <button class="ghost small" onclick="clearProxy()">Clear</button>
+    </div>
+    <div class="muted" id="proxyResult" style="font-size:13px;margin-top:8px"></div>
+  </div>` : ''}
   ${isAdmin ? `<div class="tabs">
     <button class="${tab==='apps'?'active':''}" onclick="setTab('apps')">🌐 Apps / Websites</button>
     <button class="${tab==='users'?'active':''}" onclick="setTab('users')">👥 Users</button>
@@ -180,8 +192,34 @@ function renderHome(){
   else if(tab==='users') renderUsers();
   else if(tab==='live') renderLive();
   else renderLogs();
+  if(isAdmin) loadProxy();
 }
 function setTab(t){ tab=t; renderHome(); }
+async function loadProxy(){
+  const el=document.getElementById('proxyCurrent'); if(!el) return;
+  try{ const d=await api('/api/admin/outbound-proxy'); const p=d.proxy;
+    el.textContent = p.configured ? ('Ekhon: '+p.masked+' ('+(p.source==='env'?'OUTBOUND_PROXY env':'admin save kora')+')') : 'Ekhon kono proxy nai — direct IP diye jacche.';
+  }catch(e){ el.textContent='Proxy status pawa jayni: '+e.message; }
+}
+async function saveProxy(){
+  const v=document.getElementById('proxyUrl').value.trim();
+  if(!v){ toast('Age proxy URL dao'); return; }
+  try{ const d=await api('/api/admin/outbound-proxy',{method:'PUT',body:JSON.stringify({url:v})});
+    document.getElementById('proxyUrl').value='';
+    toast('Proxy save hoyeche ✅ '+d.proxy.masked); loadProxy();
+  }catch(e){ toast(e.message); }
+}
+async function clearProxy(){
+  try{ await api('/api/admin/outbound-proxy',{method:'PUT',body:JSON.stringify({url:''})});
+    toast('Proxy clear hoyeche'); loadProxy();
+  }catch(e){ toast(e.message); }
+}
+async function testProxy(){
+  const el=document.getElementById('proxyResult'); el.textContent='IP test hocche…';
+  try{ const d=await post('/api/admin/outbound-proxy/test');
+    el.textContent='Exit IP: '+(d.ip||'pawa jayni')+(d.proxy&&d.proxy.configured?' · proxy: '+d.proxy.masked:' · proxy nai (direct)');
+  }catch(e){ el.textContent='Test fail: '+e.message; }
+}
 async function logout(){ await post('/api/logout'); location.reload(); }
 
 function renderApps(isAdmin){
