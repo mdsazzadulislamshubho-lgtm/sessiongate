@@ -1786,6 +1786,30 @@ function handleDemo(req, res, url) {
 // ---------- Studio generation jobs (queue, one at a time) ----------
 const studioJobs = new Map();
 let studioQueue = Promise.resolve();
+// Worker bot progress: Studio % ekhan thekei ashe. Monotonic, done na hole 99 cap.
+function setJobProgress(job, pct, stage) {
+  const n = Math.max(0, Math.min(job.status === "done" ? 100 : 99, Math.round(Number(pct) || 0)));
+  job.progress = Math.max(job.progress || 0, n);
+  if (stage) job.stage = stage;
+  job.updatedAt = new Date().toISOString();
+  return job.progress;
+}
+function jobView(job) {
+  const v = { id: job.id, status: job.status, progress: job.status === "done" ? 100 : (job.progress || 0),
+    stage: job.stage || job.status, results: job.results || [], error: job.error || null,
+    refunded: !!job.refunded, server: job.serverName || null, attempt: job.attempt || 0,
+    mode: job.mode, count: job.count, createdAt: job.createdAt, updatedAt: job.updatedAt || job.createdAt };
+  return { ...v, job: v }; // flat + nested: purono/new client duitai cholbe
+}
+function refundJob(job) {
+  if (job.refunded || !(job.cost > 0) || job.username === "service" || job.username === "api") return false;
+  const holder = job.username === db.admin?.username ? db.admin : db.users.find((x) => x.username === job.username);
+  if (!holder) return false;
+  holder.credits = (holder.credits || 0) + job.cost;
+  creditTx(job.username, null, job.cost, "refund", job.id);
+  job.refunded = true;
+  return true;
+}
 function studioCredits(auth) {
   if (auth.role === "admin") { if (db.admin.credits == null) db.admin.credits = 45000; return db.admin; }
   const u = db.users.find((x) => x.id === auth.userId);
@@ -1828,22 +1852,25 @@ function pickStudioServer(excludeId) {
   return pool[0];
 }
 async function runStudioJob(job) {
-  job.status = "running";
+  job.status = "queued"; job.progress = job.progress || 1; job.stage = "queued";
+  job.startedAt = job.startedAt || new Date().toISOString(); setJobProgress(job, 1, "queued");
   let lastError = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     let server = pickStudioServer(attempt ? job.serverId : null);
     while (!server) { // all servers busy: wait in queue until one frees up
-      job.status = "queued";
+      job.status = "queued"; setJobProgress(job, 2, "queued — worker busy");
       await new Promise((r) => setTimeout(r, 1000));
       server = pickStudioServer(attempt ? job.serverId : null);
     }
-    job.status = "running";
+    job.status = "running"; setJobProgress(job, 5, "worker browser khulche");
     job.serverId = server.id; job.serverName = server.name; job.attempt = attempt + 1;
     server.activeJobs++;
     try {
       await executeOnServer(job, server);
+      if (!job.results || !job.results.length) throw new Error("Worker media ferot dey ni");
       server.doneJobs++;
-      job.status = "done"; genRecord(job, "done"); saveDb();
+      job.status = "done"; job.progress = 100; job.stage = "done"; job.updatedAt = new Date().toISOString();
+      genRecord(job, "done"); saveDb();
       logEvent("studio-job", `${job.id} done on ${server.name} (attempt ${attempt + 1})`);
       return;
     } catch (e) {
@@ -1851,43 +1878,52 @@ async function runStudioJob(job) {
       server.failedJobs++;
       server.unhealthyUntil = Date.now() + 60 * 1000; // 1 min cooldown, traffic switches away
       logEvent("studio-job", `${server.name} failed (${e.message}) — auto-switching server`);
+      if (e.nonRetryable) break; // access/login nai: same account e 3 bar try kore labh nai
     } finally {
       server.activeJobs = Math.max(0, server.activeJobs - 1);
       saveDb();
     }
   }
-  job.status = "failed";
+  job.status = "failed"; job.stage = "failed"; job.updatedAt = new Date().toISOString();
   job.error = lastError ? lastError.message : "Generation failed";
   genRecord(job, "failed");
-  if (job.cost > 0 && job.username !== "service") { // refund on failure
-    const holder = job.username === db.admin?.username ? db.admin : db.users.find((x) => x.username === job.username);
-    if (holder) { holder.credits = (holder.credits || 0) + job.cost; creditTx(job.username, null, job.cost, "refund", job.id); }
-  }
+  refundJob(job); // ekbar-i refund, jobView.refunded diye client jante parbe
   saveDb();
 }
 
 
 
 async function executeFlowWorker(job, app) { // Flow/Reelovio UI worker: saved session browser
+  setJobProgress(job, 8, "worker browser khulche");
   const br = await getBrowser();
   const context = await makeContext(br, { viewport: { width: 1440, height: 950 }, storageState: decryptJSON(app.sessionEnc) });
   try {
     const page = await context.newPage();
-    await page.goto(app.url || "https://flow.reelovio.com/", { waitUntil: "domcontentloaded", timeout: 90000 });
+    setJobProgress(job, 12, "Flow khulche (saved session)");
+    await page.goto(app.url || "https://flow.google.com/", { waitUntil: "domcontentloaded", timeout: 90000 });
     await page.waitForTimeout(6000);
-    if (/\/unavailable/.test(page.url())) throw new Error("Flow access nai ei account/IP te (/unavailable) — session thik thakleo Google access dicche na");
+    if (/\/unavailable/.test(page.url()) || /don't have access to Flow/i.test(await page.evaluate(() => document.body.innerText).catch(() => ""))) {
+      const e = new Error("Flow access nai ei account/IP te (/unavailable) — session thik thakleo Google access dicche na");
+      e.nonRetryable = true; throw e;
+    }
+    if (/accounts\.google\.com|\/signin/i.test(page.url())) {
+      const e = new Error("Flow session login nai — admin abar cookie import / session save koro");
+      e.nonRetryable = true; throw e;
+    }
+    setJobProgress(job, 20, "Flow workspace ready, new project");
     // New project (own project per job)
     for (const t of [/new project/i, /create project/i, /\+.*project/i]) {
       const b = page.getByText(t).first();
       if (await b.isVisible().catch(() => false)) { await b.click().catch(() => {}); break; }
     }
     await page.waitForTimeout(5000);
+    setJobProgress(job, 28, "project ready");
     const mediaList = () => page.evaluate(() =>
-      [...document.querySelectorAll("video,img")].map((e) => e.currentSrc || e.src)
+      [...document.querySelectorAll("video,img,source,a[href]")].map((e) => e.currentSrc || e.src || e.href)
         .filter((u) => u && /^https?:/.test(u) && !/icon|logo|avatar|emoji/i.test(u)));
     const before = await mediaList();
     // Reference images upload
-    if (job.refs && job.refs.length) {
+    if (job.refs && job.refs.length) { setJobProgress(job, 32, "reference upload");
       const files = job.refs.map((r, i) => {
         const m = String(r).match(/^data:(image\/\w+);base64,(.*)$/);
         return m ? { name: `ref${i}.png`, mimeType: m[1], buffer: Buffer.from(m[2], "base64") } : null;
@@ -1902,15 +1938,37 @@ async function executeFlowWorker(job, app) { // Flow/Reelovio UI worker: saved s
       if (await el.isVisible().catch(() => false)) await el.click().catch(() => {});
       await page.waitForTimeout(700);
     };
+    setJobProgress(job, 38, "settings mirror");
+    // settings panel bondho thakle kholar chesta (model/aspect vitore thake)
+    for (const sel of ['[aria-label*="settings" i]', '[aria-label*="model" i]']) {
+      const el = page.locator(sel).first();
+      if (await el.isVisible().catch(() => false)) { await el.click().catch(() => {}); await page.waitForTimeout(800); break; }
+    }
     await clickText(job.mode === "video" ? /^video$/i : /^image$/i);
     if (job.submode) await clickText(new RegExp("^" + job.submode + "$", "i"));
     await clickText(/lower priority/i); // shudhu Lower Priority model
     if (job.aspect) await clickText(new RegExp(job.aspect.replace(":", "\\s*:\\s*")));
     if (job.resolution) await clickText(new RegExp("^" + String(job.resolution).replace("p", "\\s*p") + "$", "i"));
     if (job.mode === "video") {
-      const d = [4, 6, 8].reduce((a, b) => Math.abs(b - (job.duration || 8)) < Math.abs(a - (job.duration || 8)) ? b : a);
-      await clickText(new RegExp(`^${d}s$|^${d} ?sec`, "i"));
+      const want = Number(job.duration) || 8;
+      const slider = page.locator('input[type="range"]').first();
+      let sliderOk = false;
+      if (await slider.isVisible().catch(() => false)) {
+        sliderOk = await slider.evaluate((el, v) => {
+          const min = Number(el.min || 0), max = Number(el.max || 0);
+          if (!(max > min) || v < min || v > max) return false;
+          el.value = String(v);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+          return Number(el.value) === v;
+        }, want).catch(() => false);
+      }
+      if (!sliderOk) {
+        const d = [4, 6, 8].reduce((a, b) => Math.abs(b - want) < Math.abs(a - want) ? b : a);
+        await clickText(new RegExp(`^${d}s$|^${d} ?sec`, "i"));
+      }
     }
+    setJobProgress(job, 46, "settings done, prompt dicche");
     if (job.count > 1) await clickText(new RegExp(`x${job.count}\\b`, "i"));
     // Prompt
     const box = page.locator('textarea[placeholder*="prompt" i], textarea[placeholder*="describe" i], textarea, [contenteditable="true"]').last();
@@ -1918,7 +1976,13 @@ async function executeFlowWorker(job, app) { // Flow/Reelovio UI worker: saved s
     await box.click();
     const finalPrompt = job.prompt; // direct form, no sajano
     await box.fill(finalPrompt).catch(async () => { await page.keyboard.type(finalPrompt); });
-    await page.waitForTimeout(1000);
+    await page.waitForTimeout(600);
+    const typed = await box.evaluate((el) => el.value ?? el.innerText ?? "").catch(() => "");
+    if (!String(typed).includes(finalPrompt.slice(0, 60))) {
+      await box.click(); await page.keyboard.press("Control+A"); await page.keyboard.type(finalPrompt);
+      await page.waitForTimeout(600);
+    }
+    setJobProgress(job, 52, "prompt ready, generate");
     // Generate
     let clicked = false;
     for (const t of [/^generate$/i, /generate/i, /^create$/i]) {
@@ -1926,19 +1990,37 @@ async function executeFlowWorker(job, app) { // Flow/Reelovio UI worker: saved s
       if (await b.isVisible().catch(() => false)) { await b.click().catch(() => {}); clicked = true; break; }
     }
     if (!clicked) await page.keyboard.press("Enter");
-    await page.waitForTimeout(10000);
+    setJobProgress(job, 56, "generating");
+    await page.waitForTimeout(4000);
     db.workerDebug = { at: new Date().toISOString(), url: page.url(),
       text: await page.evaluate(() => document.body.innerText.slice(0, 2000)).catch(() => ""),
       media: await mediaList().catch(() => []) };
     saveDb();
-    const deadline = Date.now() + 10 * 60 * 1000;
+    const genStart = Date.now();
+    const deadline = genStart + 10 * 60 * 1000;
+    const expectedMs = job.mode === "video" ? 3 * 60 * 1000 : 60 * 1000;
     while (Date.now() < deadline) {
-      await page.waitForTimeout(5000);
+      await page.waitForTimeout(3000);
+      const pageText = await page.evaluate(() => document.body.innerText.slice(0, 4000)).catch(() => "");
+      if (/don't have access to Flow/i.test(pageText) || /\/unavailable/.test(page.url())) {
+        const e = new Error("Flow access nai ei account/IP te (/unavailable)"); e.nonRetryable = true; throw e;
+      }
+      if (/unusual activity|generation failed|something went wrong/i.test(pageText) && Date.now() - genStart > 20000) {
+        throw new Error("Flow generation fail koreche: " + pageText.match(/.{0,60}(unusual activity|generation failed|something went wrong).{0,60}/i)[0].trim());
+      }
+      // Flow nijer % dekhale setai, na hole time-based asymptotic % (99 cap, done hole 100)
+      const realPct = [...pageText.matchAll(/(\d{1,3})\s*%/g)].map((m) => Number(m[1])).filter((n) => n > 0 && n < 100);
+      const timePct = 56 + Math.round(43 * (1 - Math.exp(-(Date.now() - genStart) / expectedMs)));
+      setJobProgress(job, realPct.length ? Math.max(56, Math.min(99, Math.max(...realPct))) : timePct, "generating");
       const fresh = (await mediaList()).filter((u) => !before.includes(u));
       const wanted = job.mode === "video"
         ? fresh.filter((u) => /\.mp4|video/i.test(u))
         : fresh.filter((u) => !/\.mp4/i.test(u));
-      if (wanted.length >= Math.min(job.count, 1)) { job.results = wanted.slice(0, job.count); return; }
+      if (wanted.length >= Math.min(job.count, 1)) {
+        job.results = wanted.slice(0, job.count);
+        setJobProgress(job, 99, "media ready, website e pathacche");
+        return;
+      }
     }
     throw new Error("Flow worker timeout — media asheni, credit refund hobe");
   } finally { await context.close().catch(() => {}); }
@@ -1972,7 +2054,8 @@ async function executeOnServer(job, server) {
   if (reelovio) return executeFlowWorker(job, reelovio);
   const app = db.apps.find((a) => /muse/i.test(a.name) && a.sessionEnc) ||
               db.apps.find((a) => a.sessionEnc);
-  if (!app) throw new Error("Worker account connect kora nai — admin age Muse login kore session save korbe");
+  if (!app) { const e = new Error("Worker account connect kora nai — admin age login kore session save korbe"); e.nonRetryable = true; throw e; }
+  setJobProgress(job, 12, "worker browser khulche");
   try {
     const page = await getWorkerPage(job, app);
     // notun chat jor kore kholo
@@ -2004,6 +2087,7 @@ async function executeOnServer(job, server) {
       if (sent) break;
       if (attempt === 1) throw new Error("Worker prompt pathate pareni — chat box e prompt jayni");
     }
+    setJobProgress(job, 52, "prompt pathano hoyeche, generating");
     await page.waitForTimeout(7000);
     db.workerDebug = {
       at: new Date().toISOString(), url: page.url(),
@@ -2011,15 +2095,17 @@ async function executeOnServer(job, server) {
       media: await mediaList().catch(() => []),
     };
     saveDb();
-    const deadline = Date.now() + 8 * 60 * 1000;
+    const genStart = Date.now();
+    const deadline = genStart + 8 * 60 * 1000;
     while (Date.now() < deadline) {
-      await page.waitForTimeout(5000);
+      await page.waitForTimeout(3000);
+      setJobProgress(job, 52 + Math.round(47 * (1 - Math.exp(-(Date.now() - genStart) / (3 * 60 * 1000)))), "generating");
       const media = (await mediaList()).map((m) => m.src);
       const fresh = media.filter((u) => !before.includes(u) && /^https?:/.test(u));
       const wanted = job.mode === "video"
         ? fresh.filter((u) => /\.mp4|video/i.test(u))
         : fresh.filter((u) => !/\.mp4/i.test(u));
-      if (wanted.length) { job.results = wanted.slice(0, job.count); return; }
+      if (wanted.length) { job.results = wanted.slice(0, job.count); setJobProgress(job, 99, "media ready"); return; }
     }
     throw new Error("Muse worker timeout — media asheni");
   } catch (e) { throw e; } // browser khola thakbe, porer job e same worker
@@ -2180,16 +2266,16 @@ const server = http.createServer(async (req, res) => {
           duration: b.duration || (mode === "video" ? 10 : null),
           resolution: b.resolution || (mode === "video" ? "720p" : "2K"), cost: 0,
           refs: Array.isArray(b.refs) ? b.refs.filter((r) => typeof r === "string" && r.startsWith("data:image")).slice(0, 5) : [],
-          status: "queued", results: [], createdAt: new Date().toISOString() };
+          status: "queued", progress: 1, stage: "queued", results: [], createdAt: new Date().toISOString() };
         studioJobs.set(job.id, job);
-        runStudioJob(job).catch((e) => { job.status = "failed"; job.error = e.message; });
-        return sendJson(res, 201, { id: job.id, status: job.status });
+        runStudioJob(job).catch((e) => { job.status = "failed"; job.stage = "failed"; job.error = e.message; refundJob(job); saveDb(); });
+        return sendJson(res, 201, jobView(job));
       }
       const jm = p.match(/^\/api\/v1\/jobs\/([^/]+)$/);
       if (jm && req.method === "GET") {
         const job = studioJobs.get(jm[1]);
         if (!job) return sendJson(res, 404, { error: "Job pawa jayni" });
-        return sendJson(res, 200, { id: job.id, status: job.status, results: job.results, error: job.error || null });
+        return sendJson(res, 200, jobView(job));
       }
       return sendJson(res, 404, { error: "Not found" });
     }
@@ -2207,16 +2293,16 @@ if (p.startsWith("/api/service/jobs")) {
           model: "Lower Priority", aspect: b.aspect || "",
           duration: b.duration || null, resolution: b.resolution || null, cost: 0,
           refs: Array.isArray(b.refs) ? b.refs.filter((r) => typeof r === "string" && r.startsWith("data:image")).slice(0, 5) : [],
-          status: "queued", results: [], createdAt: new Date().toISOString() };
+          status: "queued", progress: 1, stage: "queued", results: [], createdAt: new Date().toISOString() };
         studioJobs.set(job.id, job);
-        runStudioJob(job).catch((e) => { job.status = "failed"; job.error = e.message; });
-        return sendJson(res, 201, { id: job.id, status: job.status });
+        runStudioJob(job).catch((e) => { job.status = "failed"; job.stage = "failed"; job.error = e.message; refundJob(job); saveDb(); });
+        return sendJson(res, 201, jobView(job));
       }
       const sm = p.match(/^\/api\/service\/jobs\/([^/]+)$/);
       if (sm && req.method === "GET") {
         const job = studioJobs.get(sm[1]);
         if (!job) return sendJson(res, 404, { error: "Job pawa jayni" });
-        return sendJson(res, 200, { id: job.id, status: job.status, results: job.results, error: job.error || null });
+        return sendJson(res, 200, jobView(job));
       }
       return sendJson(res, 404, { error: "Not found" });
     }
@@ -2312,18 +2398,18 @@ if (p.startsWith("/api/service/jobs")) {
           model: "Lower Priority", aspect: b.aspect || "",
           duration: b.duration || null, resolution: b.resolution || null, submode: b.submode || null, cost,
           refs: Array.isArray(b.refs) ? b.refs.filter((r) => typeof r === "string" && r.startsWith("data:image")).slice(0, 5) : [],
-          status: "queued", results: [], createdAt: new Date().toISOString() };
+          status: "queued", progress: 1, stage: "queued", results: [], createdAt: new Date().toISOString() };
         studioJobs.set(job.id, job); genRecord(job, "pending"); saveDb();
         const position = [...studioJobs.values()].filter((j) => j.status === "queued" || j.status === "running").length;
-        runStudioJob(job).catch((e) => { job.status = "failed"; job.error = e.message; });
+        runStudioJob(job).catch((e) => { job.status = "failed"; job.stage = "failed"; job.error = e.message; refundJob(job); saveDb(); });
         logEvent("studio-job", `${auth.username}: ${mode} x${count} (${cost} credits)`);
-        return sendJson(res, 201, { id: job.id, status: job.status, position, credits: holder.credits });
+        return sendJson(res, 201, { ...jobView(job), position, credits: holder.credits });
       }
       const jobMatch = p.match(/^\/api\/studio\/jobs\/([^/]+)$/);
       if (jobMatch && req.method === "GET") {
         const job = studioJobs.get(jobMatch[1]);
         if (!job || (auth.role !== "admin" && job.username !== auth.username)) return sendJson(res, 404, { error: "Job pawa jayni" });
-        return sendJson(res, 200, { id: job.id, status: job.status, results: job.results, error: job.error || null, server: job.serverName || null, attempt: job.attempt || 0 });
+        return sendJson(res, 200, jobView(job));
       }
 
       // open an app in the streamed browser
