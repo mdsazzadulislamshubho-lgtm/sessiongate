@@ -759,9 +759,7 @@
                   <svg class="w-3.5 h-3.5 fill-current text-neutral-300" viewBox="0 0 20 20"><path d="M5.5 7.5l4.5 4.5 4.5-4.5h-9z"/></svg>
                 </button>
                 <div id="video-model-menu" class="hidden absolute left-0 right-0 mt-1 rounded-xl bg-[#222225] border border-white/10 shadow-2xl py-1 z-50">
-                  <button type="button" data-vmodel="Lower Priority" class="w-full text-left px-3.5 py-2 text-[12.5px] text-white hover:bg-white/10 cursor-pointer">Lower Priority</button>
-                  <button type="button" data-vmodel="Lower Priority" class="w-full text-left px-3.5 py-2 text-[12.5px] text-neutral-300 hover:bg-white/10 cursor-pointer">Lower Priority</button>
-                  <button type="button" data-vmodel="Lower Priority" class="w-full text-left px-3.5 py-2 text-[12.5px] text-neutral-300 hover:bg-white/10 cursor-pointer">Lower Priority</button>
+                  <button type="button" data-vmodel="Lower Priority" class="w-full text-left px-3.5 py-2 text-[12.5px] text-white hover:bg-white/10 cursor-pointer flex items-center justify-between"><span>Lower Priority</span><span>✓</span></button>
                 </div>
               </div>
 
@@ -805,8 +803,6 @@
                 </button>
                 <div id="image-model-menu" class="hidden absolute left-0 right-0 mt-1 rounded-xl bg-[#222225] border border-white/10 shadow-2xl py-1 z-50">
                   <button type="button" data-imodel="Nano Banana 3" class="w-full text-left px-3.5 py-2 text-[12.5px] text-white hover:bg-white/10 cursor-pointer">🍌 Nano Banana 3</button>
-                  <button type="button" data-imodel="Nano Banana 2.1" class="w-full text-left px-3.5 py-2 text-[12.5px] text-neutral-300 hover:bg-white/10 cursor-pointer">🍌 Nano Banana 2.1</button>
-                  <button type="button" data-imodel="Imagen 4" class="w-full text-left px-3.5 py-2 text-[12.5px] text-neutral-300 hover:bg-white/10 cursor-pointer">Imagen 4</button>
                 </div>
               </div>
             </div>
@@ -1949,13 +1945,16 @@
       }
 
       function openMediaPreviewModal(item) {
+        const mediaUrl = item.url || item.thumb || '';
+        const isVid = item.type === 'video' || /\.mp4(\?|$)/i.test(mediaUrl);
         openModal(item.meta || item.model || 'Media Preview', `
           <div class="rounded-2xl overflow-hidden bg-black border border-white/10 mb-3 relative">
-            <img src="${item.thumb}" alt="${escapeHTML(item.prompt)}" class="w-full max-h-[52dvh] object-contain ${item.type === 'video' ? 'video-playing-img' : ''}" />
+            ${isVid ? `<video src="${mediaUrl}" controls autoplay loop playsinline class="w-full max-h-[52dvh] object-contain"></video>` : `<img src="${item.thumb}" alt="${escapeHTML(item.prompt)}" class="w-full max-h-[52dvh] object-contain" />`}
             ${state.prefs.visibleWatermarking ? '<span class="absolute bottom-3 right-3 px-2.5 py-0.5 rounded-md bg-black/70 text-[10px] font-semibold text-white/90 border border-white/15">AI VOLT · Flow</span>' : ''}
           </div>
           <p class="text-[13px] text-neutral-200">${escapeHTML(item.prompt)}</p>
           <div class="mt-2 text-[11.5px] text-neutral-400">${escapeHTML(item.model)} · Aspect ${escapeHTML(item.aspect || '9:16')}</div>
+          ${mediaUrl ? `<div class="mt-3 flex gap-2"><a href="${mediaUrl}" download class="px-3.5 h-9 rounded-full bg-white text-black text-[12.5px] font-semibold flex items-center">Download</a><a href="/api/studio/upscale?url=${encodeURIComponent(mediaUrl)}&scale=2" class="px-3.5 h-9 rounded-full bg-[#262629] text-white text-[12.5px] font-medium flex items-center">Upscale 2x</a><a href="/api/studio/upscale?url=${encodeURIComponent(mediaUrl)}&scale=4" class="px-3.5 h-9 rounded-full bg-[#262629] text-white text-[12.5px] font-medium flex items-center">Upscale 4x</a></div>` : ''}
         `);
       }
 
@@ -1993,7 +1992,7 @@
             category: isVideo ? 'video' : 'image',
             source: 'generated',
             prompt: rawPrompt,
-            model: isVideo ? g.videoModel : g.imageModel,
+            model: isVideo ? 'Lower Priority' : g.imageModel,
             meta: isVideo ? `${g.videoRes} · ${g.videoLength}s` : g.imageModel,
             aspect,
             thumb: null,
@@ -2023,7 +2022,7 @@
         }, 2000);
         (async () => {
           try {
-            const r = await fetch('/api/studio/jobs', {method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({prompt: rawPrompt, mode: isVideo?'video':'image', submode: g.videoSubmode, aspect, model: isVideo?g.videoModel:g.imageModel, resolution: g.videoRes, duration: g.videoLength, count, refs: window.__sgRefs||[]})});
+            const r = await fetch('/api/studio/jobs', {method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({prompt: rawPrompt, mode: isVideo?'video':'image', submode: g.videoSubmode, aspect, model: isVideo?'Lower Priority':g.imageModel, resolution: g.videoRes, duration: g.videoLength, count, refs: window.__sgRefs||[]})});
             const d = await r.json();
             if (!r.ok) throw new Error(d.error || 'Generation failed');
             while (true) {
@@ -2107,7 +2106,7 @@
           b.classList.toggle('text-neutral-300', !active);
         });
 
-        videoModelLabel.textContent = g.videoModel;
+        g.videoModel = 'Lower Priority'; videoModelLabel.textContent = g.videoModel;
         videoLengthSlider.value = String(g.videoLength || 9);
         videoLengthLabel.textContent = `${g.videoLength || 9} Sec`;
         imageAspectLabel.textContent = g.imageAspect;
@@ -2428,7 +2427,7 @@
 
       document.getElementById('btn-download-app').addEventListener('click', () => {
         openModal('Download Google Flow App', `
-          <p class="text-neutral-300">Create with Gemini Lower Priority &amp; Nano Banana 3 across desktop, tablet, and mobile.</p>
+          <p class="text-neutral-300">Create with Lower Priority &amp; Nano Banana 3 across desktop, tablet, and mobile.</p>
           <div class="grid grid-cols-2 gap-2.5 mt-4">
             <div class="p-3.5 rounded-2xl bg-[#222225] border border-white/10 text-center">
               <div class="font-semibold text-white">Android / iOS</div>
@@ -2823,7 +2822,7 @@
           <div class="rounded-2xl bg-gradient-to-br from-[#1f2433] via-[#1a1b20] to-[#141416] border border-sky-400/25 p-4 mb-3">
             <div class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-sky-400/15 text-sky-300 text-[11px] font-semibold mb-2">AI VOLT · ULTRA</div>
             <div class="text-[17px] font-semibold text-white">45,000 Google Flow credits</div>
-            <p class="text-[12px] text-neutral-300 mt-1">Priority access to Gemini Lower Priority, Veo 3.1, Nano Banana 3, Image Editor, and Layers &amp; SVGs.</p>
+            <p class="text-[12px] text-neutral-300 mt-1">Priority access to Lower Priority, Nano Banana 3, Image Editor, and Layers &amp; SVGs.</p>
           </div>
         `);
       });
