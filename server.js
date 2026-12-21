@@ -1161,7 +1161,12 @@ if(x.protocol!=="http:"&&x.protocol!=="https:")return u;
 cleanParams(x);
 if(x.host===location.host&&x.pathname.startsWith("/proxy/"))return x.pathname+x.search+x.hash;
 if(x.host!==location.host){return "/proxy/"+APPID+"/@"+x.host+x.pathname+x.search+x.hash;}
-if(!/^\\/(api|admin|studio|flow)(\\/|$)/.test(x.pathname)){return PREFIX+x.pathname+x.search+x.hash;}
+// Upstream app-er nijer /api/ /accounts/ /oauth/ /auth/ call proxy diyei
+// jabe. Age /api/ skip hoto bole Flow-er API call SessionGate-er nijer
+// API-te giye porto, access-check fail kore /unavailable/404 dekhato.
+// Shudhu SessionGate-er nijer injected 2ta call bad: save-proxy, my-project.
+if(x.pathname==="/api/my-project"||x.pathname==="/api/admin/apps/"+APPID+"/save-proxy")return u;
+if(!/^\\/(admin|studio|flow)(\\/|$)/.test(x.pathname)){return PREFIX+x.pathname+x.search+x.hash;}
 return u;}catch(e){return u}}
 // Dynamic construction escape: Flow JS may do
 //   var u=new URL("https://accounts.google.com/ServiceLogin");
